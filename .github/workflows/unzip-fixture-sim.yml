@@ -1,0 +1,26 @@
+
+name: Unzip Fixture Sim
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: |
+          unzip -o fixture-sim.zip -x "fixture-sim/.github/*"
+          cp -a fixture-sim/. .
+          rm -rf fixture-sim fixture-sim.zip
+
+      - run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -m "Unzip Fixture Sim"
+          git push
+          
