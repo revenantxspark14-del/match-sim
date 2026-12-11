@@ -1,0 +1,39 @@
+# Fixture simulator
+
+Simulate your own fictional tournaments with realistic results.
+
+- **League phase with knockouts** in the Champions League style: pots, 8 games each for 36 teams, a live table, play-offs, round of 16, quarter-finals, semi-finals and a final.
+- **Groups with knockouts**: random group draws from pots, best runners-up or third-placed teams, brackets with byes.
+- **League** (single or double round robin) and **knockout cups**.
+- **Group draw tool** with a step by step reveal.
+- Your team's matches are left for you to enter. Everything else is simulated.
+- Works on a phone, installs as an app, works offline. No account and no server. Data stays on your device.
+
+## How results are made
+Every team has a rating from 1 to 100. For each match the app works out the expected goals for both sides from the rating gap and a small home advantage, then draws real scores at random. A strong team is a favourite, not a certainty, so upsets happen. On the Settings tab you can change the average goals, the home advantage and how much ratings matter, and test any pairing.
+
+Knockout ties are decided on aggregate. If level: extra time, then penalties. Finals are on neutral ground.
+
+## Using it
+1. **Teams**: add your teams (or press *Load 36 sample teams*). Set a rating for each. Mark your own team with the circle.
+2. **Tournaments → New tournament**: choose the type, the teams and the options, then Create.
+3. Press **Simulate to the end**. Your team's matches are left open. Enter your scores in the Fixtures tab (or press Sim on a match), then simulate again.
+4. Use **Step back** to undo the last round, and **Redraw fixtures** before any match is played.
+
+Ties on points are split by goal difference, goals scored, wins, then a fixed coin flip.
+
+## Put it online (GitHub Pages)
+1. Create a new GitHub repository and upload everything in this folder, including the hidden `.github` folder.
+2. **Settings → Pages**: set **Source** to **GitHub Actions**.
+3. The **Actions** tab runs the tests and publishes the site at `https://YOUR-NAME.github.io/REPO-NAME/`.
+
+There is no sign-in and no Google setup for this app.
+
+## Install on Android
+Open the site in Chrome and choose **Install app**. For an `.apk` file, see `docs/APK.md`.
+
+## For developers
+```
+npm test     # engine tests (fixtures, draws, brackets, a full 36 team run)
+npm start    # serves public/ at http://localhost:8080
+```
