@@ -1,4 +1,3 @@
-
 name: Unzip Fixture Sim
 
 on: workflow_dispatch
@@ -12,15 +11,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - run: |
-          unzip -o fixture-sim.zip -x "fixture-sim/.github/*"
-          cp -a fixture-sim/. .
-          rm -rf fixture-sim fixture-sim.zip
+      - name: Extract project
+        run: |
+          unzip -o fixture-sim.zip -x "*/.github/*" ".github/*"
+          rm -f fixture-sim.zip
 
-      - run: |
+      - name: Commit and push
+        run: |
           git config user.name "github-actions"
           git config user.email "actions@github.com"
           git add -A
-          git commit -m "Unzip Fixture Sim"
+          git commit -m "Unzip Fixture Sim" || echo "No changes to commit"
           git push
           
