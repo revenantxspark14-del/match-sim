@@ -1,48 +1,77 @@
-name: Build Android APK
+name: Build APK
 
+# Repo layout: this file + ONE project zip (e.g. efootball-apk.zip) in the repo root.
+# To update the app: upload a new zip, commit, and the APK is rebuilt.
 on:
   push:
-    branches: [main]
-    paths: ["public/**", "android/**", ".github/workflows/apk.yml"]
+    branches: [main, master]
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
-  apk:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Unzip project
+        run: |
+          shopt -s nullglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then echo "::error::No .zip file found in the repo root"; exit 1; fi
+          # pick the most recently committed zip
+          ZIP=$(for f in "${zips[@]}"; do echo "$(git log -1 --format=%ct -- "$f") $f"; done | sort -n | tail -n1 | cut -d' ' -f2-)
+          echo "Using $ZIP"
+          rm -rf _app && mkdir _app
+          unzip -q -o "$ZIP" -d _app
+          DIR=_app
+          if [ ! -f "$DIR/package.json" ]; then
+            P=$(find _app -maxdepth 3 -name package.json -not -path '*/node_modules/*' | head -n1)
+            if [ -z "$P" ]; then echo "::error::package.json not found inside $ZIP"; exit 1; fi
+            DIR=$(dirname "$P")
+          fi
+          echo "APP_DIR=$DIR" >> "$GITHUB_ENV"
+          ls -a "$DIR"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm test
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.7
-      - name: Copy the web app into the Android project
+
+      - name: Install dependencies
+        working-directory: ${{ env.APP_DIR }}
+        run: npm install
+
+      - name: Create Android project
+        working-directory: ${{ env.APP_DIR }}
         run: |
-          mkdir -p android/app/src/main/assets
-          cp -r public/. android/app/src/main/assets/
-      - name: Build the APK
-        working-directory: android
-        run: gradle assembleDebug --no-daemon
-      - name: Name the file
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk FixtureSim.apk
-      - uses: actions/upload-artifact@v4
+          rm -rf android
+          npx cap add android
+
+      - name: App icon
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          if [ -d resources ]; then cp -r resources/mipmap-* android/app/src/main/res/; fi
+          sed -i 's/#FFFFFF/#0A0E14/I' android/app/src/main/res/values/ic_launcher_background.xml
+
+      - name: Sync web assets into the app
+        working-directory: ${{ env.APP_DIR }}
+        run: npx cap sync android
+
+      - name: Build debug APK
+        working-directory: ${{ env.APP_DIR }}/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
-          name: FixtureSim-apk
-          path: FixtureSim.apk
-      - name: Publish as a release (easy download on your phone)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: apk-latest
-          name: Fixture Sim APK (latest)
-          body: Latest build. Download FixtureSim.apk and install it.
-          files: FixtureSim.apk
+          name: eFootball-Stats-APK
+          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           
