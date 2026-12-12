@@ -3,6 +3,8 @@ import { DEFAULT_OPTS, oddsFor } from "./sim.js";
 import { mulberry32 } from "./rng.js";
 import { drawGroups, byRating } from "./fixtures.js";
 import { legPlayed } from "./bracket.js";
+import { parseGroups, problems } from "./customgroups.js";
+import { tableMatrix, toCSV, toTSV, toXlsx } from "./export.js";
 import {
   PRESETS, DEFAULT_CFG, createTournament, currentStage, stageComplete, stageTables, champion, runSim, advance, undoAdvance,
   simulateFixture, simulateTie, refreshTie, statusText, anyPlayed, involves, nextRng,
@@ -123,6 +125,69 @@ function teamsView() {
 }
 const confirm2 = msg => window.confirm(msg) !== false;
 
+/* ---------- download / copy helpers ---------- */
+const fileSlug = s => String(s || "table").normalize("NFKD").replace(/[^\w\s.-]/g, "").trim().replace(/\s+/g, "-").toLowerCase() || "table";
+function downloadBlob(blob, filename) {
+  if (window.AndroidSave) { // running inside the Android app: save to the Downloads folder
+    const fr = new FileReader();
+    fr.onload = () => window.AndroidSave.save(filename, blob.type || "application/octet-stream", String(fr.result).split(",")[1] || "");
+    fr.readAsDataURL(blob);
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const a = h("a", { href: url, download: filename });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = h("textarea", { style: "position:fixed;opacity:0;top:0;left:0" });
+    ta.value = text;
+    document.body.append(ta);
+    ta.focus();
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch { /* ignore */ }
+    ta.remove();
+    return ok;
+  }
+}
+
+/** Paste box for custom groups or pots. Returns { node, parse() }. parse() gives the parsed result for the current text. */
+function pasteBox(holder, key, splitInto, onChange) {
+  const status = h("div", { class: "pastestatus" });
+  const ta = h("textarea", { rows: 10, placeholder: "One team per line. Leave a blank line between groups.\n\nFenerbahçe\nReal Madrid\nMan City\n...\n\nGroup B\nTeam one\nTeam two", value: holder[key] || "", spellcheck: "false" });
+  const parse = () => parseGroups(ta.value, state.teams, { splitInto: splitInto() });
+  const paint = () => {
+    holder[key] = ta.value;
+    status.replaceChildren();
+    if (!ta.value.trim()) { onChange && onChange(null); return; }
+    const r = parse();
+    status.append(h("p", { class: "hint" }, r.groups.length + " group" + (r.groups.length === 1 ? "" : "s") + ": " + r.groups.map(g => (g.name ? g.name + " " : "") + g.ids.length).join(" · ") + " teams"));
+    const bad = (label, arr) => arr.length && status.append(h("p", { class: "err" }, label + ": " + arr.join(", ")));
+    bad("Not in your saved teams", r.missing);
+    bad("Matches more than one team (type more of the name)", r.ambiguous.map(a => a.name + " (" + a.options.join(" / ") + ")"));
+    bad("Listed twice", r.duplicates);
+    if (r.missing.length) {
+      status.append(h("div", { class: "row" }, h("button", { type: "button", onclick: () => {
+        r.missing.forEach(n => state.teams.push({ id: uid(), name: n, rating: 60, country: "", pot: null }));
+        save();
+        paint();
+      } }, "Add the " + r.missing.length + " missing as new teams (rating 60)")));
+    }
+    onChange && onChange(r);
+  };
+  ta.addEventListener("input", paint);
+  const node = h("div", null, ta, status);
+  paint();
+  return { node, parse, paint };
+}
+
 /* ---------- team picker (used by the maker and the draw tool) ---------- */
 function teamPicker(selected, onChange) {
   const box = h("div", { class: "picker" });
@@ -182,7 +247,9 @@ function makerView() {
   const info = h("p", { class: "hint info" });
   const optsBox = h("div");
   const sel = c.selected;
+  const pasteMode = () => c.mode === "paste" && (c.preset === "swiss" || c.preset === "groups");
   const updateInfo = () => {
+    if (pasteMode()) { info.textContent = c.preset === "swiss" ? "Each pasted group acts as a pot. Every team plays 2 opponents from each pot (including its own), so " + (2 * (c.pasted ? c.pasted.groups.length : c.cfg.pots)) + " games." : "Each pasted group becomes a group in the tournament."; return; }
     const n = sel.size, g = c.cfg;
     let s = n + " teams. ";
     if (c.preset === "swiss") {
@@ -198,17 +265,18 @@ function makerView() {
   const field = (label, control) => h("div", { class: "field" }, h("label", null, label), control);
   const numIn = (key, min, max) => h("input", { type: "text", class: "sc", inputmode: "numeric", value: c.cfg[key], onchange: e => { const v = e.target.value.trim(); c.cfg[key] = isInt(v) ? Math.min(max, Math.max(min, +v)) : c.cfg[key]; e.target.value = c.cfg[key]; updateInfo(); } });
   const chk = (key, label) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: c.cfg[key], onchange: e => { c.cfg[key] = e.target.checked; updateInfo(); } }), label);
+  const sameCountry = label => h("label", { class: "check" }, h("input", { type: "checkbox", checked: !c.cfg.avoidCountry, onchange: e => { c.cfg.avoidCountry = !e.target.checked; } }), label);
   const legsSel = (key, label) => field(label, h("select", { onchange: e => (c.cfg[key] = +e.target.value) }, [1, 2].map(v => h("option", { value: v, selected: c.cfg[key] === v }, v === 1 ? "Single match" : "Two legs"))));
   const paintOpts = () => {
     optsBox.replaceChildren();
     const g = c.cfg;
     if (c.preset === "swiss") {
       optsBox.append(h("div", { class: "row top-align" }, field("Pots", numIn("pots", 2, 8)), field("Direct to round of 16", h("select", { onchange: e => { g.direct = +e.target.value; updateInfo(); } }, [2, 4, 8, 16].map(v => h("option", { value: v, selected: g.direct === v }, v)))),),
-        chk("playoff", "Knockout play-off round (next " + "2 × direct places)"), chk("avoidCountry", "Keep teams from the same country apart"),
+        chk("playoff", "Knockout play-off round (next " + "2 × direct places)"), sameCountry("Allow teams from the same country to meet"),
         h("div", { class: "row top-align" }, legsSel("playoffLegs", "Play-off"), legsSel("koLegs", "Round of 16 to semi-finals"), legsSel("finalLegs", "Final")));
     } else if (c.preset === "groups") {
       optsBox.append(h("div", { class: "row top-align" }, field("Groups", numIn("groups", 1, 16)), field("Advance per group", numIn("advance", 1, 8)), field("Best extra teams", numIn("extra", 0, 16))),
-        chk("double", "Home and away in groups"), chk("avoidCountry", "Keep teams from the same country apart"),
+        chk("double", "Home and away in groups"), sameCountry("Allow teams from the same country in the same group"),
         h("div", { class: "row top-align" }, legsSel("koLegs", "Knockout rounds"), legsSel("finalLegs", "Final")));
     } else if (c.preset === "league") optsBox.append(chk("double", "Home and away (double round robin)"));
     else optsBox.append(h("div", { class: "row top-align" }, field("Seeding", h("select", { onchange: e => (g.seeding = e.target.value) }, [["rating", "By rating"], ["random", "Random draw"]].map(([v, l]) => h("option", { value: v, selected: g.seeding === v }, l)))), legsSel("koLegs", "Rounds"), legsSel("finalLegs", "Final")));
@@ -217,14 +285,47 @@ function makerView() {
   sec.append(
     h("label", { for: "tname" }, "Name"), h("input", { id: "tname", type: "text", placeholder: "e.g. UCL 2026/27", value: c.name, onchange: e => (c.name = e.target.value) }),
     h("label", { for: "tpreset", class: "mt" }, "Type"),
-    h("select", { id: "tpreset", onchange: e => { c.preset = e.target.value; c.cfg = { ...DEFAULT_CFG[c.preset] }; c.error = ""; paintOpts(); } }, Object.entries(PRESETS).map(([k, v]) => h("option", { value: k, selected: c.preset === k }, v.label))),
-    optsBox, info,
-    h("h3", null, "Teams"), teamPicker(sel, updateInfo));
+    h("select", { id: "tpreset", onchange: e => { c.preset = e.target.value; c.cfg = { ...DEFAULT_CFG[c.preset] }; c.error = ""; c.pasted = null; paintOpts(); paintTeams(); } }, Object.entries(PRESETS).map(([k, v]) => h("option", { value: k, selected: c.preset === k }, v.label))),
+    optsBox, info);
+  const teamsBox = h("div");
+  const paintTeams = () => {
+    teamsBox.replaceChildren();
+    const canPaste = c.preset === "swiss" || c.preset === "groups";
+    if (!canPaste) c.mode = "auto";
+    if (canPaste) {
+      teamsBox.append(h("label", { for: "tmode", class: "mt" }, "How do you want to set the teams?"),
+        h("select", { id: "tmode", onchange: e => { c.mode = e.target.value; paintTeams(); updateInfo(); } },
+          [["auto", c.preset === "swiss" ? "Pick teams (pots made from ratings)" : "Pick teams (random draw)"], ["paste", c.preset === "swiss" ? "Paste my own pots / groups" : "Paste my own groups"]].map(([v, l]) => h("option", { value: v, selected: (c.mode || "auto") === v }, l))));
+    }
+    if (pasteMode()) {
+      teamsBox.append(h("p", { class: "hint" }, c.preset === "swiss"
+        ? "Paste each group of teams, separated by a blank line (for example 4 groups of 9). Teams are matched by name to your saved teams and keep their ratings and countries. A single list is cut into equal pots."
+        : "Paste each group, separated by a blank line. You can start a group with a title line such as Group A."));
+      const pb = pasteBox(c, "paste", () => (c.preset === "swiss" ? c.cfg.pots : c.cfg.groups), r => { c.pasted = r; updateInfo(); });
+      teamsBox.append(pb.node);
+    } else teamsBox.append(h("h3", null, "Teams"), teamPicker(sel, updateInfo));
+  };
+  sec.append(teamsBox);
   const err = h("p", { class: "err" }, c.error);
   sec.append(err, h("div", { class: "row" },
     h("button", { type: "button", class: "primary", onclick: () => {
       try {
-        const t = createTournament({ id: uid(), name: (c.name || "").trim() || PRESETS[c.preset].label.split(" (")[0], preset: c.preset, teamIds: [...sel], cfg: c.cfg, roster: Object.fromEntries(state.teams.map(x => [x.id, x])) });
+        let teamIds = [...sel], cfg = { ...c.cfg };
+        if (pasteMode()) {
+          if (!(c.paste || "").trim()) throw new Error("Paste your groups first.");
+          const r = parseGroups(c.paste, state.teams, { splitInto: c.preset === "swiss" ? c.cfg.pots : 0 });
+          if (problems(r)) throw new Error("Fix the highlighted names first (missing, unclear or listed twice).");
+          const gs = r.groups.filter(g => g.ids.length);
+          if (!gs.length) throw new Error("No teams found in what you pasted.");
+          teamIds = gs.flatMap(g => g.ids);
+          const names = gs.map((g, i) => g.name || (c.preset === "swiss" ? "Pot " + (i + 1) : "Group " + String.fromCharCode(65 + i)));
+          if (c.preset === "swiss") { cfg.customPots = gs.map(g => g.ids); cfg.potNames = names; }
+          else {
+            cfg.drawnGroups = gs.map(g => g.ids); cfg.groupNames = names; cfg.groups = gs.length;
+            cfg.advance = Math.min(cfg.advance, Math.min(...gs.map(g => g.ids.length)));
+          }
+        }
+        const t = createTournament({ id: uid(), name: (c.name || "").trim() || PRESETS[c.preset].label.split(" (")[0], preset: c.preset, teamIds, cfg, roster: Object.fromEntries(state.teams.map(x => [x.id, x])) });
         state.tournaments.push(t);
         ui.creating = null; ui.tid = t.id; ui.stageIdx = null; ui.sub = "table"; ui.filter = state.myTeamId && t.roster[state.myTeamId] ? "mine" : "all"; ui.msg = "";
         commit(); window.scrollTo(0, 0);
@@ -232,6 +333,7 @@ function makerView() {
     } }, "Create tournament"),
     h("button", { type: "button", onclick: () => { ui.creating = null; render(); } }, "Cancel")));
   paintOpts();
+  paintTeams();
   root.append(sec);
   return root;
 }
@@ -279,7 +381,20 @@ function tournamentView(t) {
   if (t.stages.length > 1) root.append(h("div", { class: "row tabs2" }, t.stages.map((s, i) => h("button", { type: "button", class: "tab" + (i === idx ? " on" : ""), onclick: () => { ui.stageIdx = i; render(); } }, s.name))));
   const st = t.stages[idx];
   const editable = idx === last;
-  root.append(st.type === "league" ? leagueStage(t, st, editable) : koStage(t, st, editable));
+  // Any result can be changed. If later rounds or stages exist they are removed (after asking) and drawn again.
+  const guardFor = ri => () => {
+    const laterStage = idx < last;
+    const laterRound = st.type === "ko" && ri != null && ri < st.rounds.length - 1;
+    if (laterStage || laterRound) {
+      if (!confirm2("Changing this result removes the later rounds, which will be drawn again from the new result. Continue?")) return false;
+      if (st.type === "ko") st.rounds.length = ri + 1;
+      t.stages.length = idx + 1;
+      ui.stageIdx = null;
+    }
+    if (st.type === "ko") st.champion = null;
+    return true;
+  };
+  root.append(st.type === "league" ? leagueStage(t, st, guardFor(null)) : koStage(t, st, guardFor));
 
   if (editable && st.type === "league" && stageComplete(st) && t.preset !== "league") {
     root.append(h("section", null, h("p", null, "All matches are done. Create the knockout stage from the final table."),
@@ -297,7 +412,7 @@ function nameCell(t, id, extra) {
   return h("span", { class: isMine(id) ? "tn mine" : "tn" }, teamName(t, id), extra);
 }
 
-function leagueStage(t, st, editable) {
+function leagueStage(t, st, guard) {
   const root = h("div", { class: "stack" });
   const subs = [["table", st.kind === "groups" ? "Tables" : "Table"], ["fixtures", "Fixtures"]];
   root.append(h("div", { class: "row tabs2" }, subs.map(([k, l]) => h("button", { type: "button", class: "tab" + (ui.sub === k ? " on" : ""), onclick: () => { ui.sub = k; render(); } }, l))));
@@ -319,6 +434,19 @@ function leagueStage(t, st, editable) {
       ? [["z1", `1–${st.zones.direct}: straight to the round of 16`], st.zones.playoffEnd > st.zones.direct ? ["z2", `${st.zones.direct + 1}–${st.zones.playoffEnd}: knockout play-offs`] : null, ["z3", "Eliminated"]]
       : st.kind === "groups" ? [["z1", `Top ${st.zones.advance} advance`], st.zones.extra ? ["z2", `Best ${st.zones.extra} of the next place also advance`] : null] : [];
     sec.append(h("div", { class: "legend" }, legend.filter(Boolean).map(([z, l]) => h("span", { class: "lg " + z }, l))));
+    {
+      const tables = stageTables(st);
+      const nameOf = id => teamName(t, id);
+      const sections = () => tables.map(tb => ({ title: tables.length > 1 ? tb.name : null, matrix: tableMatrix(tb.rows, nameOf) }));
+      const base = fileSlug(t.name + " " + st.name);
+      const say = h("span", { class: "hint" });
+      sec.append(h("h3", null, "Export points table"),
+        h("div", { class: "row" },
+          h("button", { type: "button", onclick: async () => { say.textContent = (await copyText(toTSV(sections()))) ? "Copied. Paste into Google Sheets or Excel." : "Copy was blocked. Use a download instead."; } }, "Copy for Sheets"),
+          h("button", { type: "button", onclick: () => downloadBlob(new Blob([toCSV(sections())], { type: "text/csv;charset=utf-8" }), base + ".csv") }, "CSV"),
+          h("button", { type: "button", onclick: () => downloadBlob(new Blob([toXlsx(tables.map((tb, i) => ({ name: tb.name || st.name || "Table " + (i + 1), matrix: tableMatrix(tb.rows, nameOf) })))], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), base + ".xlsx") }, "Excel (.xlsx)")),
+        say);
+    }
     if (st.conflicts) sec.append(h("p", { class: "hint" }, `${st.conflicts} match${st.conflicts === 1 ? "" : "es"} between teams of the same country could not be avoided.`));
     if (st.kind === "swiss") sec.append(h("p", { class: "hint" }, "Ties on points are split by goal difference, goals scored, wins, then a fixed coin flip."));
     root.append(sec);
@@ -347,21 +475,22 @@ function leagueStage(t, st, editable) {
     }
     rows.append(h("div", { class: "fxr" + (f.played ? " done" : "") },
       h("span", { class: "fh" }, nameCell(t, f.home)),
-      scoreBoxes(f.hg, f.ag, { disabled: !editable,
-        onSet: (a, b) => { f.hg = a; f.ag = b; f.played = true; commit(); },
-        onClear: () => { f.hg = null; f.ag = null; f.played = false; commit(); } }),
+      scoreBoxes(f.hg, f.ag, {
+        onSet: (a, b) => { if (!guard()) return render(); f.hg = a; f.ag = b; f.played = true; commit(); },
+        onClear: () => { if (!guard()) return render(); f.hg = null; f.ag = null; f.played = false; commit(); } }),
       h("span", { class: "fa" }, nameCell(t, f.away)),
-      editable ? h("button", { type: "button", class: "mini", "aria-label": f.played ? "Clear result" : "Simulate this match", onclick: () => {
+      h("button", { type: "button", class: "mini", "aria-label": f.played ? "Clear result" : "Simulate this match", onclick: () => {
+        if (!guard()) return;
         if (f.played) { f.hg = null; f.ag = null; f.played = false; } else simulateFixture(t, f, state.opts, nextRng(t));
         commit();
-      } }, f.played ? "Clear" : "Sim") : null));
+      } }, f.played ? "Clear" : "Sim")));
   });
   sec.append(rows);
   root.append(sec);
   return root;
 }
 
-function tieCard(t, tie, editable, rank) {
+function tieCard(t, tie, guard, rank) {
   const card = h("div", { class: "tie" + (tie.winner ? " done" : "") });
   const seed = id => (rank[id] ? " (#" + rank[id] + ")" : "");
   card.append(h("div", { class: "tiehead" }, nameCell(t, tie.a, h("small", null, seed(tie.a))), h("span", { class: "vs" }, "vs"), nameCell(t, tie.b, h("small", null, seed(tie.b)))));
@@ -369,9 +498,9 @@ function tieCard(t, tie, editable, rank) {
     card.append(h("div", { class: "leg" },
       h("span", { class: "lbl" }, tie.legs.length === 2 ? "Leg " + (i + 1) : tie.neutral ? "Neutral venue" : "Match"),
       h("span", { class: "fh" }, nameCell(t, l.home)),
-      scoreBoxes(l.hg, l.ag, { disabled: !editable,
-        onSet: (a, b) => { l.hg = a; l.ag = b; refreshTie(tie); commit(); },
-        onClear: () => { l.hg = null; l.ag = null; refreshTie(tie); commit(); } }),
+      scoreBoxes(l.hg, l.ag, {
+        onSet: (a, b) => { if (!guard()) return render(); l.hg = a; l.ag = b; refreshTie(tie); commit(); },
+        onClear: () => { if (!guard()) return render(); l.hg = null; l.ag = null; refreshTie(tie); commit(); } }),
       h("span", { class: "fa" }, nameCell(t, l.away))));
   });
   const agg = tie.legs.every(legPlayed) ? (() => { let a = 0, b = 0; for (const l of tie.legs) { if (l.home === tie.a) { a += l.hg; b += l.ag; } else { a += l.ag; b += l.hg; } } return [a, b]; })() : null;
@@ -379,31 +508,30 @@ function tieCard(t, tie, editable, rank) {
   const levelNow = agg && (agg[0] + (tie.et ? tie.et.a : 0) === agg[1] + (tie.et ? tie.et.b : 0));
   if (agg && (agg[0] === agg[1] || tie.et)) {
     card.append(h("div", { class: "leg" }, h("span", { class: "lbl" }, "Extra time"), h("span", { class: "fh" }, nameCell(t, tie.a)),
-      scoreBoxes(tie.et ? tie.et.a : null, tie.et ? tie.et.b : null, { disabled: !editable,
-        onSet: (a, b) => { tie.et = { a, b }; refreshTie(tie); commit(); }, onClear: () => { tie.et = null; refreshTie(tie); commit(); } }), h("span", { class: "fa" }, nameCell(t, tie.b))));
+      scoreBoxes(tie.et ? tie.et.a : null, tie.et ? tie.et.b : null, {
+        onSet: (a, b) => { if (!guard()) return render(); tie.et = { a, b }; refreshTie(tie); commit(); }, onClear: () => { if (!guard()) return render(); tie.et = null; refreshTie(tie); commit(); } }), h("span", { class: "fa" }, nameCell(t, tie.b))));
   }
   if (levelNow) {
     card.append(h("div", { class: "leg" }, h("span", { class: "lbl" }, "Penalties"), h("span", { class: "fh" }, nameCell(t, tie.a)),
-      scoreBoxes(tie.pens ? tie.pens.a : null, tie.pens ? tie.pens.b : null, { disabled: !editable,
-        onSet: (a, b) => { if (a === b) return; tie.pens = { a, b }; refreshTie(tie); commit(); }, onClear: () => { tie.pens = null; refreshTie(tie); commit(); } }), h("span", { class: "fa" }, nameCell(t, tie.b))));
+      scoreBoxes(tie.pens ? tie.pens.a : null, tie.pens ? tie.pens.b : null, {
+        onSet: (a, b) => { if (a === b) return; if (!guard()) return render(); tie.pens = { a, b }; refreshTie(tie); commit(); }, onClear: () => { if (!guard()) return render(); tie.pens = null; refreshTie(tie); commit(); } }), h("span", { class: "fa" }, nameCell(t, tie.b))));
   }
   if (tie.winner) card.append(h("div", { class: "adv" }, "→ ", teamName(t, tie.winner), " advance" + (tie.winner === tie.a || tie.winner === tie.b ? "s" : ""), tie.pens ? ` on penalties (${tie.pens.a}–${tie.pens.b})` : tie.et ? " after extra time" : ""));
   else if (agg && levelNow) card.append(h("div", { class: "hint" }, "Level. Add extra time (optional) and penalties."));
-  if (editable) card.append(h("div", { class: "row" },
-    h("button", { type: "button", class: "mini", onclick: () => { simulateTie(t, tie, state.opts, nextRng(t)); commit(); } }, tie.legs.some(legPlayed) && !tie.winner ? "Sim the rest" : "Sim"),
-    tie.legs.some(legPlayed) ? h("button", { type: "button", class: "mini", onclick: () => { tie.legs.forEach(l => { l.hg = null; l.ag = null; }); tie.et = null; tie.pens = null; tie.winner = null; commit(); } }, "Clear") : null));
+  card.append(h("div", { class: "row" },
+    h("button", { type: "button", class: "mini", onclick: () => { if (!guard()) return; simulateTie(t, tie, state.opts, nextRng(t)); commit(); } }, tie.legs.some(legPlayed) && !tie.winner ? "Sim the rest" : "Sim"),
+    tie.legs.some(legPlayed) ? h("button", { type: "button", class: "mini", onclick: () => { if (!guard()) return; tie.legs.forEach(l => { l.hg = null; l.ag = null; }); tie.et = null; tie.pens = null; tie.winner = null; commit(); } }, "Clear") : null));
   return card;
 }
 
-function koStage(t, st, editable) {
+function koStage(t, st, guardFor) {
   const root = h("div", { class: "stack" });
   st.rounds.forEach((round, ri) => {
-    const lastRound = ri === st.rounds.length - 1;
     const sec = h("section", null, h("h2", null, round.name, h("span", { class: "chip" }, round.legs === 2 ? "two legs" : "single match")));
     if (round.playoff) sec.append(h("p", { class: "hint" }, "Teams with a bye go straight to the round of 16 and wait for the winner shown next to them."));
     round.entries.forEach(e => {
       if (e.kind === "bye") sec.append(h("div", { class: "bye" }, nameCell(t, e.team, h("small", null, st.rank[e.team] ? " (#" + st.rank[e.team] + ")" : "")), h("span", { class: "chip" }, "bye")));
-      else sec.append(tieCard(t, e, editable && lastRound, st.rank));
+      else sec.append(tieCard(t, e, guardFor(ri), st.rank));
     });
     root.append(sec);
   });
@@ -412,61 +540,126 @@ function koStage(t, st, editable) {
 }
 
 /* ---------- group draw tool ---------- */
+const letter = i => "Group " + String.fromCharCode(65 + (i % 26)) + (i >= 26 ? Math.floor(i / 26) : "");
 function drawView() {
   const root = h("div", { class: "stack" });
-  const d = ui.draw || (ui.draw = { selected: new Set(state.teams.map(t => t.id)), groups: 8, avoid: true, result: null, shown: 0, name: "" });
+  const d = ui.draw || (ui.draw = { selected: new Set(state.teams.map(t => t.id)), groups: 8, allowSame: false, method: "random", paste: "", result: null, board: null, shown: 0, name: "" });
+  const roster = () => Object.fromEntries(state.teams.map(t => [t.id, t]));
   const sec = h("section", null, h("h2", null, "Group draw"));
-  sec.append(h("p", { class: "hint" }, "Pots are filled from the strongest teams down (or from the Pot column on the Teams tab). One team from each pot goes into every group, drawn at random."));
-  sec.append(h("div", { class: "row top-align" },
-    h("div", { class: "field" }, h("label", { for: "dg" }, "Groups"), h("input", { id: "dg", type: "text", class: "sc", inputmode: "numeric", value: d.groups, onchange: e => { if (isInt(e.target.value)) d.groups = Math.min(32, Math.max(1, +e.target.value)); e.target.value = d.groups; } })),
-    h("label", { class: "check" }, h("input", { type: "checkbox", checked: d.avoid, onchange: e => (d.avoid = e.target.checked) }), "Keep teams from the same country apart")));
-  sec.append(teamPicker(d.selected));
   const err = h("p", { class: "err" });
-  sec.append(err, h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: () => {
-    try {
-      const ids = [...d.selected];
-      if (ids.length < d.groups * 2) throw new Error("Each group needs at least 2 teams. Select more teams or use fewer groups.");
-      const roster = Object.fromEntries(state.teams.map(t => [t.id, t]));
-      d.result = drawGroups(ids, roster, d.groups, mulberry32(Math.floor(Math.random() * 1e9)), { avoidCountry: d.avoid });
-      d.shown = 0;
+  const methods = [["random", "Random draw"], ["paste", "Paste my own groups"], ["hand", "Place teams by hand"]];
+  sec.append(h("label", { for: "dm" }, "Method"), h("select", { id: "dm", onchange: e => { d.method = e.target.value; d.result = null; d.board = null; render(); } }, methods.map(([v, l]) => h("option", { value: v, selected: d.method === v }, l))));
+  const numRow = () => h("div", { class: "field" }, h("label", { for: "dg" }, "Groups"), h("input", { id: "dg", type: "text", class: "sc", inputmode: "numeric", value: d.groups, onchange: e => { if (isInt(e.target.value)) d.groups = Math.min(32, Math.max(1, +e.target.value)); e.target.value = d.groups; } }));
+  const sameBox = h("label", { class: "check" }, h("input", { type: "checkbox", checked: d.allowSame, onchange: e => (d.allowSame = e.target.checked) }), "Allow teams from the same country in the same group");
+
+  if (d.method === "random") {
+    sec.append(h("p", { class: "hint" }, "Pots are filled from the strongest teams down (or from the Pot column on the Teams tab). One team from each pot goes into every group, drawn at random. You can move teams between groups afterwards."));
+    sec.append(h("div", { class: "row top-align" }, numRow(), sameBox), teamPicker(d.selected));
+    sec.append(err, h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: () => {
+      try {
+        const ids = [...d.selected];
+        if (ids.length < d.groups * 2) throw new Error("Each group needs at least 2 teams. Select more teams or use fewer groups.");
+        d.result = drawGroups(ids, roster(), d.groups, mulberry32(Math.floor(Math.random() * 1e9)), { avoidCountry: !d.allowSame });
+        d.board = { names: d.result.groups.map((_, i) => letter(i)), lists: d.result.groups.map(g => [...g]), pool: [] };
+        d.shown = 0;
+        render();
+      } catch (e) { err.textContent = e.message; }
+    } }, d.result ? "Redraw" : "Draw groups")));
+  } else if (d.method === "paste") {
+    sec.append(h("p", { class: "hint" }, "Paste your groups, with a blank line between them (for example 4 groups of 9). Teams are matched by name to your saved teams and keep their ratings."));
+    const pb = pasteBox(d, "paste", () => 0, null);
+    sec.append(pb.node, h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: () => {
+      const r = pb.parse();
+      if (!(d.paste || "").trim()) { err.textContent = "Paste your groups first."; return; }
+      if (problems(r)) { err.textContent = "Fix the highlighted names first."; return; }
+      const gs = r.groups.filter(g => g.ids.length);
+      if (!gs.length) { err.textContent = "No teams found in what you pasted."; return; }
+      d.result = null;
+      d.board = { names: gs.map((g, i) => g.name || letter(i)), lists: gs.map(g => [...g.ids]), pool: [] };
+      d.shown = -1;
       render();
-    } catch (e) { err.textContent = e.message; }
-  } }, d.result ? "Redraw" : "Draw groups")));
+    } }, "Use these groups")), err);
+  } else {
+    sec.append(h("p", { class: "hint" }, "Start with empty groups and put each team where you want it."));
+    sec.append(h("div", { class: "row top-align" }, numRow()), teamPicker(d.selected));
+    sec.append(err, h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: () => {
+      if (d.selected.size < 2) { err.textContent = "Select some teams first."; return; }
+      d.result = null;
+      d.board = { names: Array.from({ length: d.groups }, (_, i) => letter(i)), lists: Array.from({ length: d.groups }, () => []), pool: [...d.selected] };
+      d.shown = -1;
+      render();
+    } }, d.board ? "Start over" : "Set up groups")));
+  }
   root.append(sec);
-  if (d.result) {
-    const r = d.result, roster = Object.fromEntries(state.teams.map(t => [t.id, t]));
-    const nm = id => roster[id].name;
-    const gname = i => "Group " + String.fromCharCode(65 + i);
-    const rs = h("section", null, h("h2", null, "Pots"));
-    r.pots.forEach((p, i) => rs.append(h("p", { class: "pot" }, h("strong", null, "Pot " + (i + 1) + ": "), p.map(nm).join(", "))));
-    root.append(rs);
-    const gs = h("section", null, h("h2", null, "Groups ", h("span", { class: "chip" }, d.shown + " of " + r.steps.length + " drawn")));
-    gs.append(h("div", { class: "row" },
-      h("button", { type: "button", onclick: () => { d.shown = Math.min(r.steps.length, d.shown + 1); render(); } }, "Draw next team"),
-      h("button", { type: "button", onclick: () => { d.shown = r.steps.length; render(); } }, "Reveal all"),
-      h("button", { type: "button", onclick: () => { d.shown = 0; render(); } }, "Hide")));
-    if (d.shown > 0) {
-      const last = r.steps[d.shown - 1];
-      gs.append(h("p", { class: "note" }, "Pot " + last.pot + ": ", h("strong", null, nm(last.team)), " goes to ", h("strong", null, gname(last.group))));
+
+  if (d.board) {
+    const R = roster(), b = d.board, nm = id => (R[id] ? R[id].name : "?");
+    const revealing = d.method === "random" && d.result && d.shown >= 0 && d.shown < d.result.steps.length;
+    if (d.method === "random" && d.result) {
+      const r = d.result;
+      if (r.note) root.append(h("p", { class: "note" }, r.note));
+      const rs = h("section", null, h("h2", null, "Pots"));
+      r.pots.forEach((p, i) => rs.append(h("p", { class: "pot" }, h("strong", null, "Pot " + (i + 1) + ": "), p.map(nm).join(", "))));
+      root.append(rs);
     }
-    const grid = h("div", { class: "groups" });
-    const shownIn = Array.from({ length: r.groups.length }, () => []);
-    r.steps.slice(0, d.shown).forEach(s => shownIn[s.group].push(s.team));
-    shownIn.forEach((g, i) => grid.append(h("div", { class: "gcard" }, h("strong", null, gname(i)), h("ul", null, g.map(id => h("li", null, nm(id), h("small", null, " " + roster[id].rating)))))));
-    gs.append(grid);
-    if (r.conflicts) gs.append(h("p", { class: "hint" }, r.conflicts + " same-country pairing(s) could not be avoided."));
-    if (d.shown === r.steps.length) {
+    const gs = h("section", null, h("h2", null, "Groups ", revealing || (d.method === "random" && d.result && d.shown >= 0 && d.shown <= d.result.steps.length && d.shown < d.result.steps.length) ? h("span", { class: "chip" }, d.shown + " of " + d.result.steps.length + " drawn") : null));
+    if (d.method === "random" && d.result) {
+      gs.append(h("div", { class: "row" },
+        h("button", { type: "button", onclick: () => { d.shown = Math.min(d.result.steps.length, d.shown + 1); render(); } }, "Draw next team"),
+        h("button", { type: "button", onclick: () => { d.shown = d.result.steps.length; render(); } }, "Reveal all"),
+        h("button", { type: "button", onclick: () => { d.shown = 0; render(); } }, "Hide")));
+    }
+    if (revealing || (d.method === "random" && d.result && d.shown < d.result.steps.length)) {
+      const r = d.result;
+      if (d.shown > 0) {
+        const last = r.steps[d.shown - 1];
+        gs.append(h("p", { class: "note" }, "Pot " + last.pot + ": ", h("strong", null, nm(last.team)), " goes to ", h("strong", null, b.names[last.group])));
+      }
+      const grid = h("div", { class: "groups" });
+      const shownIn = Array.from({ length: r.groups.length }, () => []);
+      r.steps.slice(0, Math.max(0, d.shown)).forEach(s => shownIn[s.group].push(s.team));
+      shownIn.forEach((g, i) => grid.append(h("div", { class: "gcard" }, h("strong", null, b.names[i]), h("ul", null, g.map(id => h("li", null, nm(id), h("small", null, " " + R[id].rating)))))));
+      gs.append(grid);
+    } else {
+      gs.append(h("p", { class: "hint" }, "Use “Move to” to change any team's group. Teams from the same country in one group are marked."));
+      const move = (id, to) => {
+        b.lists.forEach(l => { const i = l.indexOf(id); if (i >= 0) l.splice(i, 1); });
+        const pi = b.pool.indexOf(id); if (pi >= 0) b.pool.splice(pi, 1);
+        if (to === "pool") b.pool.push(id); else b.lists[+to].push(id);
+        render();
+      };
+      const opts = id => [h("option", { value: "", selected: true }, "Move to…"), ...b.names.map((n, i) => h("option", { value: i }, n)), h("option", { value: "pool" }, "Unassigned")];
+      const li = (id, list) => {
+        const clash = list !== b.pool && R[id] && R[id].country && list.some(o => o !== id && R[o] && R[o].country === R[id].country);
+        return h("li", { class: clash ? "warn" : null }, h("span", null, nm(id), h("small", null, " " + (R[id] ? R[id].rating : "") + (R[id] && R[id].country ? " · " + R[id].country : "")), clash ? h("small", { class: "tag" }, " same country") : null),
+          h("select", { class: "mv", "aria-label": "Move " + nm(id), onchange: e => move(id, e.target.value) }, opts(id)));
+      };
+      const grid = h("div", { class: "groups" });
+      if (b.pool.length) grid.append(h("div", { class: "gcard pool" }, h("strong", null, "Unassigned (" + b.pool.length + ")"), h("ul", null, b.pool.map(id => li(id, b.pool)))));
+      b.lists.forEach((l, i) => {
+        const avg = l.length ? Math.round(l.reduce((a, id) => a + (R[id] ? R[id].rating : 0), 0) / l.length) : 0;
+        grid.append(h("div", { class: "gcard" },
+          h("input", { type: "text", class: "gname", value: b.names[i], "aria-label": "Group name", onchange: e => { b.names[i] = e.target.value.trim() || letter(i); render(); } }),
+          h("small", { class: "hint" }, l.length + " teams" + (l.length ? " · avg " + avg : "")),
+          h("ul", null, l.map(id => li(id, l)))));
+      });
+      gs.append(grid);
+      if (d.result && d.result.conflicts) gs.append(h("p", { class: "hint" }, d.result.conflicts + " same-country pairing(s) could not be avoided in the draw."));
+      const err2 = h("p", { class: "err" });
       gs.append(h("label", { for: "dn", class: "mt" }, "Tournament name"), h("input", { id: "dn", type: "text", value: d.name, placeholder: "e.g. World Cup", onchange: e => (d.name = e.target.value) }),
-        h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: () => {
+        err2, h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: () => {
           try {
-            const roster2 = Object.fromEntries(state.teams.map(t => [t.id, t]));
-            const t = createTournament({ id: uid(), name: d.name.trim() || "Group tournament", preset: "groups", teamIds: [...d.selected], roster: roster2,
-              cfg: { drawnGroups: r.groups, groups: r.groups.length, advance: Math.min(2, Math.min(...r.groups.map(g => g.length))) } });
+            if (b.pool.length) throw new Error("Place the " + b.pool.length + " unassigned team(s) first.");
+            const lists = b.lists.map((l, i) => ({ l, n: b.names[i] })).filter(x => x.l.length);
+            if (lists.some(x => x.l.length < 2)) throw new Error("Each group needs at least 2 teams.");
+            if (!lists.length) throw new Error("Nothing to create yet.");
+            const t = createTournament({ id: uid(), name: d.name.trim() || "Group tournament", preset: "groups", teamIds: lists.flatMap(x => x.l), roster: R,
+              cfg: { drawnGroups: lists.map(x => [...x.l]), groupNames: lists.map(x => x.n), groups: lists.length, advance: Math.min(2, Math.min(...lists.map(x => x.l.length))) } });
             state.tournaments.push(t);
-            ui.tab = "tournaments"; ui.tid = t.id; ui.stageIdx = null; ui.sub = "table"; ui.filter = "all"; ui.msg = "Tournament created from your draw.";
+            ui.tab = "tournaments"; ui.tid = t.id; ui.stageIdx = null; ui.sub = "table"; ui.filter = "all"; ui.msg = "Tournament created from your groups.";
             commit(); window.scrollTo(0, 0);
-          } catch (e) { err.textContent = e.message; }
-        } }, "Create tournament from this draw")));
+          } catch (e) { err2.textContent = e.message; }
+        } }, "Create tournament from these groups")));
     }
     root.append(gs);
   }
@@ -527,4 +720,4 @@ function settingsView() {
 
 load();
 render();
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator && !window.AndroidSave) navigator.serviceWorker.register("sw.js").catch(() => {});

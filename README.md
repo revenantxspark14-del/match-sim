@@ -37,3 +37,14 @@ Open the site in Chrome and choose **Install app**. For an `.apk` file, see `doc
 npm test     # engine tests (fixtures, draws, brackets, a full 36 team run)
 npm start    # serves public/ at http://localhost:8080
 ```
+
+## Custom groups, draws and export
+
+- **Paste your own groups or pots.** In New tournament, choose "Paste my own pots / groups". Put one team per line with a blank line between groups (for example 4 groups of 9). Names are matched to your saved teams (so "Man City" finds "Manchester City") and keep their ratings and countries. For the league phase each pasted group is a pot, and every team plays 2 opponents from each pot (8 games with 4 pots). Unknown names can be added as new teams with one button.
+- **Same country.** Tick "Allow teams from the same country" to turn the country separation off. It is off by default.
+- **Group draw tool.** Draw at random, paste your own groups, or place teams by hand. After any of these, use "Move to…" on a team to change its group. Same-country teams in a group are marked.
+- **Export.** In a table view use "Copy for Sheets" (paste straight into a sheet), CSV, or Excel (.xlsx). Columns: Pos Team P W D L GF GA GD Pts.
+- **Manual results.** Any result can be typed in or changed, including earlier rounds. Changing an earlier round asks first and removes later rounds.
+
+## Android APK
+See `docs/APK.md`. `.github/workflows/apk.yml` builds `FixtureSim.apk` on GitHub and posts it under Releases.

@@ -97,13 +97,18 @@ export function roundRobin(ids, double, rng) {
  * Returns the groups plus the pick order (for a step by step reveal).
  */
 export function drawGroups(ids, roster, groupCount, rng, { avoidCountry = true, attempts = 400 } = {}) {
-  const manual = ids.every(id => Number.isInteger(roster[id].pot) && roster[id].pot >= 1);
+  let manual = ids.every(id => Number.isInteger(roster[id].pot) && roster[id].pot >= 1);
   let pots;
+  let note = "";
   if (manual) {
     const max = Math.max(...ids.map(id => roster[id].pot));
     pots = Array.from({ length: max }, (_, i) => ids.filter(id => roster[id].pot === i + 1)).filter(p => p.length);
-    if (pots.some(p => p.length > groupCount)) throw new Error("A pot has more teams than there are groups.");
-  } else {
+    if (pots.some(p => p.length > groupCount)) {
+      manual = false;
+      note = "The Pot numbers on the Teams tab were ignored: one pot has more teams than there are groups. Pots were made from ratings instead.";
+    }
+  }
+  if (!manual) {
     const sorted = byRating(ids, roster);
     pots = [];
     for (let i = 0; i < sorted.length; i += groupCount) pots.push(sorted.slice(i, i + groupCount));
@@ -128,7 +133,7 @@ export function drawGroups(ids, roster, groupCount, rng, { avoidCountry = true, 
         steps.push({ pot: pi + 1, team, group: g });
       }
     });
-    return { groups, steps, conflicts, pots };
+    return { groups, steps, conflicts, pots, note };
   };
   let best = attempt();
   for (let i = 0; i < attempts && best.conflicts > 0; i++) {

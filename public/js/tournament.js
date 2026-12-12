@@ -42,16 +42,18 @@ export function createTournament({ id, name, preset, teamIds, cfg, roster, seed 
   if (N < 2) throw new Error("Pick at least 2 teams.");
 
   if (preset === "swiss") {
+    if (c.customPots) c.pots = c.customPots.length;
     if (!isPow2(c.direct) || c.direct < 2) throw new Error("Direct qualifiers must be 2, 4, 8 or 16.");
     if (c.pots < 2) throw new Error("Use at least 2 pots.");
+    if (c.customPots && c.customPots.some(p => p.length !== c.customPots[0].length)) throw new Error("Every pot needs the same number of teams. Yours have " + c.customPots.map(p => p.length).join(", ") + ".");
     if (N % c.pots) throw new Error(`${N} teams don't split evenly into ${c.pots} pots. Use a multiple of ${c.pots}.`);
     if (N / c.pots < 3) throw new Error("Each pot needs at least 3 teams.");
     if (c.playoff && N < 3 * c.direct) throw new Error(`The play-off needs at least ${3 * c.direct} teams. Turn the play-off off or lower the direct places.`);
     if (!c.playoff && N < c.direct) throw new Error(`Need at least ${c.direct} teams for ${c.direct} knockout places.`);
-    const { pots, manual } = splitPots(teamIds, t.roster, c.pots);
+    const { pots, manual } = c.customPots ? { pots: c.customPots.map(p => byRating(p, t.roster)), manual: true } : splitPots(teamIds, t.roster, c.pots);
     if (pots.some(p => p.length !== N / c.pots)) throw new Error("The pot numbers you set don't give equal pots. Fix the Pot column or clear it.");
     const { fixtures, conflicts } = swissFixtures(pots, t.roster, rng, { avoidCountry: c.avoidCountry });
-    t.stages.push({ id: "s0", type: "league", kind: "swiss", name: "League phase", teams: [...teamIds], pots, manualPots: manual, conflicts, gamesEach: 2 * c.pots,
+    t.stages.push({ id: "s0", type: "league", kind: "swiss", name: "League phase", teams: [...teamIds], pots, potNames: c.potNames || null, manualPots: manual, conflicts, gamesEach: 2 * c.pots,
       zones: { direct: c.direct, playoffEnd: c.playoff ? 3 * c.direct : c.direct }, fixtures: leagueFixtures("s0", fixtures, null) });
   } else if (preset === "groups") {
     let groups, conflicts = 0;
@@ -71,7 +73,7 @@ export function createTournament({ id, name, preset, teamIds, cfg, roster, seed 
     const fixtures = [];
     groups.forEach((g, gi) => fixtures.push(...leagueFixtures("s0", roundRobin(g, c.double, rng), gi)));
     t.stages.push({ id: "s0", type: "league", kind: "groups", name: "Group stage", conflicts,
-      groups: groups.map((g, i) => ({ name: groupName(i), teams: g })), zones: { advance: c.advance, extra: c.extra }, fixtures });
+      groups: groups.map((g, i) => ({ name: (c.groupNames && c.groupNames[i]) || groupName(i), teams: g })), zones: { advance: c.advance, extra: c.extra }, fixtures });
   } else if (preset === "league") {
     const fixtures = leagueFixtures("s0", roundRobin(teamIds, c.double, rng), null);
     t.stages.push({ id: "s0", type: "league", kind: "league", name: "League", teams: [...teamIds], zones: {}, fixtures });
