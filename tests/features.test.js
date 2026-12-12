@@ -108,3 +108,101 @@ test("export: the exact columns, quoting and an Excel file with a valid zip stru
   const text = new TextDecoder().decode(x);
   for (const f of ["[Content_Types].xml", "xl/workbook.xml", "xl/worksheets/sheet1.xml", "xl/styles.xml"]) assert.ok(text.includes(f), f);
 });
+
+/* ---------- editing my own league-phase fixtures ---------- */
+import { setMyOpponents, myOpponents, canEditMyFixtures } from "../public/js/tournament.js";
+
+function uclSetup(seed, withCountry = false) {
+  const roster = {};
+  const cs = ["ENG", "ESP", "ITA", "GER", "FRA", "POR", "NED", "TUR", "BEL"];
+  for (let i = 0; i < 36; i++) roster["t" + i] = { name: "T" + i, rating: 90 - i, country: withCountry ? cs[i % 9] : "" };
+  const ids = Object.keys(roster);
+  const customPots = [0, 1, 2, 3].map(k => ids.slice(k * 9, k * 9 + 9));
+  const t = createTournament({ id: "x", name: "UCL", preset: "swiss", teamIds: ids, roster, seed, cfg: { customPots } });
+  return { t, ids, customPots };
+}
+function checkShape(t, ids, customPots) {
+  const st = t.stages[0];
+  assert.equal(st.fixtures.length, 144);
+  const potOf = {};
+  customPots.forEach((p, i) => p.forEach(id => (potOf[id] = i)));
+  const pairs = new Set();
+  for (const id of ids) {
+    const home = st.fixtures.filter(f => f.home === id).map(f => f.away);
+    const away = st.fixtures.filter(f => f.away === id).map(f => f.home);
+    assert.equal(home.length, 4);
+    assert.equal(away.length, 4);
+    assert.deepEqual(home.map(o => potOf[o]).sort(), [0, 1, 2, 3], "one home game per pot");
+    assert.deepEqual(away.map(o => potOf[o]).sort(), [0, 1, 2, 3], "one away game per pot");
+  }
+  for (const f of st.fixtures) {
+    assert.notEqual(f.home, f.away);
+    const k = [f.home, f.away].sort().join("|");
+    assert.ok(!pairs.has(k), "no pairing twice: " + k);
+    pairs.add(k);
+  }
+}
+
+test("my team's opponents can be chosen; everyone still has a valid 8-game schedule", () => {
+  for (const seed of [1, 2, 3, 4, 5]) {
+    const { t, ids, customPots } = uclSetup(seed);
+    const me = "t20"; // a pot 3 team
+    const before = JSON.parse(JSON.stringify(t.stages[0].fixtures));
+    // pick: pot 1 -> host t0, visit t1 | pot 2 -> host t10, visit t11 | pot 3 (own) -> host t18, visit t19 | pot 4 -> host t27, visit t35
+    const picks = [{ home: "t0", away: "t1" }, { home: "t10", away: "t11" }, { home: "t18", away: "t19" }, { home: "t27", away: "t35" }];
+    assert.ok(canEditMyFixtures(t, me));
+    setMyOpponents(t, me, picks);
+    assert.deepEqual(myOpponents(t, me), picks);
+    checkShape(t, ids, customPots);
+    // fixtures between pots that don't include my pot (pot 3) are untouched
+    const key = f => f.home + ">" + f.away;
+    const potOf = id => customPots.findIndex(p => p.includes(id));
+    const untouched = f => potOf(f.home) !== 2 && potOf(f.away) !== 2;
+    assert.deepEqual(before.filter(untouched).map(key).sort(), t.stages[0].fixtures.filter(untouched).map(key).sort());
+  }
+});
+
+test("editing works for a team in the first and the last pot, and can be done twice", () => {
+  for (const me of ["t3", "t30"]) {
+    const { t, ids, customPots } = uclSetup(11);
+    const mine = myOpponents(t, me);
+    // swap home and away in every pot, then change one opponent
+    const swapped = mine.map(k => ({ home: k.away, away: k.home }));
+    setMyOpponents(t, me, swapped);
+    assert.deepEqual(myOpponents(t, me), swapped);
+    checkShape(t, ids, customPots);
+    const own = customPots.findIndex(p => p.includes(me));
+    const other = (own + 1) % 4;
+    const picks = swapped.map(k => ({ ...k }));
+    const cand = customPots[other].filter(x => x !== picks[other].home && x !== picks[other].away)[0];
+    picks[other].home = cand;
+    setMyOpponents(t, me, picks);
+    assert.deepEqual(myOpponents(t, me), picks);
+    checkShape(t, ids, customPots);
+  }
+});
+
+test("the whole tournament still plays through after editing my fixtures", () => {
+  const { t } = uclSetup(8, true);
+  setMyOpponents(t, "t0", myOpponents(t, "t0").map(k => ({ home: k.away, away: k.home })));
+  runSim(t, { opt: DEFAULT_OPTS, includeMine: true, untilEnd: true });
+  assert.ok(champion(t));
+});
+
+test("bad picks give a plain error and change nothing", () => {
+  const { t } = uclSetup(6);
+  const before = JSON.stringify(t.stages[0].fixtures);
+  const good = myOpponents(t, "t5");
+  assert.throws(() => setMyOpponents(t, "t5", good.map((k, i) => (i === 1 ? { home: k.home, away: k.home } : k))), /two different opponents/);
+  assert.throws(() => setMyOpponents(t, "t5", good.map((k, i) => (i === 1 ? { home: "t0", away: k.away } : k))), /is not in/);
+  assert.throws(() => setMyOpponents(t, "t5", good.map((k, i) => (i === 0 ? { home: "t5", away: k.away } : k))), /can't play itself/);
+  assert.equal(JSON.stringify(t.stages[0].fixtures), before);
+});
+
+test("editing is refused once a match has been played", () => {
+  const { t } = uclSetup(9);
+  const f = t.stages[0].fixtures[0];
+  f.hg = 1; f.ag = 0; f.played = true;
+  assert.equal(canEditMyFixtures(t, "t1"), false);
+  assert.throws(() => setMyOpponents(t, "t1", myOpponents(t, "t1")), /before any match/);
+});

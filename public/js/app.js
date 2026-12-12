@@ -8,6 +8,7 @@ import { tableMatrix, toCSV, toTSV, toXlsx } from "./export.js";
 import {
   PRESETS, DEFAULT_CFG, createTournament, currentStage, stageComplete, stageTables, champion, runSim, advance, undoAdvance,
   simulateFixture, simulateTie, refreshTie, statusText, anyPlayed, involves, nextRng,
+  canEditMyFixtures, myOpponents, setMyOpponents,
 } from "./tournament.js";
 
 /* ---------- small helpers ---------- */
@@ -26,7 +27,7 @@ function h(tag, attrs, ...kids) {
   return e;
 }
 const app = document.getElementById("app");
-const ui = { tab: "teams", tid: null, creating: null, stageIdx: null, sub: "table", filter: "mine", showOnly: "all", msg: "", includeMine: false, draw: null };
+const ui = { tab: "teams", tid: null, creating: null, stageIdx: null, sub: "table", filter: "mine", showOnly: "all", msg: "", includeMine: false, draw: null, fx: null, fxOpen: false };
 
 function commit() {
   save();
@@ -338,6 +339,52 @@ function makerView() {
   return root;
 }
 
+/* ---------- edit my own league-phase fixtures ---------- */
+function rerender() { const y = window.scrollY; render(); window.scrollTo(0, y); }
+
+/**
+ * Lets you choose your own team's opponents in a Champions League style league phase.
+ * Per pot you choose who you host and who you visit. Everything else is adjusted automatically.
+ * onApplied() runs after the change (save and redraw the screen).
+ */
+function fixtureEditor(t, onApplied) {
+  const me = state.myTeamId && t.roster[state.myTeamId] ? state.myTeamId : null;
+  const st = t.stages[0];
+  const sec = h("details", { class: "fxedit" }, h("summary", null, "Edit my fixtures"));
+  sec.open = ui.fxOpen;
+  sec.addEventListener("toggle", () => { ui.fxOpen = sec.open; });
+  if (!me) { sec.append(h("p", { class: "hint" }, "Mark your team with the circle on the Teams tab, then you can choose its opponents here.")); return sec; }
+  if (!canEditMyFixtures(t, me)) { sec.append(h("p", { class: "hint" }, "Fixtures can only be edited before any match is played. Clear the results first if you want to change them.")); return sec; }
+  if (!ui.fx || ui.fx.tid !== t.id || ui.fx.seed !== t.seed) ui.fx = { tid: t.id, seed: t.seed, picks: myOpponents(t, me).map(k => ({ ...k })) };
+  const picks = ui.fx.picks;
+  const R = t.roster;
+  const err = h("p", { class: "err" });
+  sec.append(h("p", { class: "hint" }, `Pick who ${R[me].name} hosts and who it visits in each pot. Choosing a team you already have in the other slot swaps the two. The other teams' fixtures are adjusted automatically so everyone still plays 2 teams from every pot.`));
+  st.pots.forEach((pot, i) => {
+    const options = byRating(pot.filter(x => x !== me), R);
+    const mk = (slot, label) => h("div", { class: "field" }, h("label", null, label),
+      h("select", { "aria-label": label + " in " + ((st.potNames && st.potNames[i]) || "Pot " + (i + 1)), onchange: e => {
+        const v = e.target.value, other = slot === "home" ? "away" : "home";
+        if (picks[i][other] === v) picks[i][other] = picks[i][slot];
+        picks[i][slot] = v;
+        rerender();
+      } }, options.map(id => h("option", { value: id, selected: picks[i][slot] === id }, R[id].name + (R[id].country && R[id].country === R[me].country ? " (same country)" : "")))));
+    sec.append(h("h3", null, (st.potNames && st.potNames[i]) || "Pot " + (i + 1), pot.includes(me) ? h("small", null, " · your pot") : null),
+      h("div", { class: "row top-align" }, mk("home", "Home vs"), mk("away", "Away at")));
+  });
+  sec.append(err, h("div", { class: "row" },
+    h("button", { type: "button", class: "primary", onclick: () => {
+      try {
+        setMyOpponents(t, me, picks);
+        ui.fx = null;
+        ui.msg = "Your fixtures are updated. The rest of the draw was adjusted automatically.";
+        onApplied();
+      } catch (e) { err.textContent = e.message; }
+    } }, "Apply my fixtures"),
+    h("button", { type: "button", onclick: () => { ui.fx = null; rerender(); } }, "Reset")));
+  return sec;
+}
+
 /* ---------- a tournament ---------- */
 function tournamentView(t) {
   const root = h("div", { class: "stack" });
@@ -370,11 +417,12 @@ function tournamentView(t) {
   const tools = h("div", { class: "row" });
   if (!anyPlayed(t) && !t.cfg.drawnGroups) tools.append(h("button", { type: "button", onclick: () => {
     const n = createTournament({ id: t.id, name: t.name, preset: t.preset, teamIds: t.teamIds, cfg: t.cfg, roster: t.roster, seed: Math.floor(Math.random() * 1e9) });
-    state.tournaments[state.tournaments.indexOf(t)] = n; ui.msg = "Drawn again."; commit();
+    state.tournaments[state.tournaments.indexOf(t)] = n; ui.fx = null; ui.msg = "Drawn again."; commit();
   } }, "Redraw fixtures"));
   tools.append(h("button", { type: "button", onclick: () => { ui.msg = ""; render(); } }, "Refresh"));
   head.append(tools);
   root.append(head);
+  if (t.preset === "swiss" && t.stages.length === 1) root.append(h("section", null, fixtureEditor(t, commit)));
 
   const last = t.stages.length - 1;
   const idx = ui.stageIdx == null || ui.stageIdx > last ? last : ui.stageIdx;
@@ -543,12 +591,12 @@ function koStage(t, st, guardFor) {
 const letter = i => "Group " + String.fromCharCode(65 + (i % 26)) + (i >= 26 ? Math.floor(i / 26) : "");
 function drawView() {
   const root = h("div", { class: "stack" });
-  const d = ui.draw || (ui.draw = { selected: new Set(state.teams.map(t => t.id)), groups: 8, allowSame: false, method: "random", paste: "", result: null, board: null, shown: 0, name: "" });
+  const d = ui.draw || (ui.draw = { selected: new Set(state.teams.map(t => t.id)), groups: 8, allowSame: false, method: "random", paste: "", result: null, board: null, shown: 0, name: "", pots: 4, ucl: null });
   const roster = () => Object.fromEntries(state.teams.map(t => [t.id, t]));
   const sec = h("section", null, h("h2", null, "Group draw"));
   const err = h("p", { class: "err" });
-  const methods = [["random", "Random draw"], ["paste", "Paste my own groups"], ["hand", "Place teams by hand"]];
-  sec.append(h("label", { for: "dm" }, "Method"), h("select", { id: "dm", onchange: e => { d.method = e.target.value; d.result = null; d.board = null; render(); } }, methods.map(([v, l]) => h("option", { value: v, selected: d.method === v }, l))));
+  const methods = [["random", "Random draw"], ["paste", "Paste my own groups"], ["hand", "Place teams by hand"], ["ucl", "League phase (Champions League style)"]];
+  sec.append(h("label", { for: "dm" }, "Method"), h("select", { id: "dm", onchange: e => { d.method = e.target.value; d.result = null; d.board = null; d.ucl = null; ui.fx = null; render(); } }, methods.map(([v, l]) => h("option", { value: v, selected: d.method === v }, l))));
   const numRow = () => h("div", { class: "field" }, h("label", { for: "dg" }, "Groups"), h("input", { id: "dg", type: "text", class: "sc", inputmode: "numeric", value: d.groups, onchange: e => { if (isInt(e.target.value)) d.groups = Math.min(32, Math.max(1, +e.target.value)); e.target.value = d.groups; } }));
   const sameBox = h("label", { class: "check" }, h("input", { type: "checkbox", checked: d.allowSame, onchange: e => (d.allowSame = e.target.checked) }), "Allow teams from the same country in the same group");
 
@@ -579,6 +627,18 @@ function drawView() {
       d.shown = -1;
       render();
     } }, "Use these groups")), err);
+  } else if (d.method === "ucl") {
+    sec.append(h("p", { class: "hint" }, "Pots come from the Pot column on the Teams tab, or from ratings if it is empty. Every team plays 2 opponents from each pot, one at home and one away. Draw it, then choose your own team's opponents below. The rest adjusts itself."));
+    sec.append(h("div", { class: "row top-align" },
+      h("div", { class: "field" }, h("label", { for: "dp" }, "Pots"), h("input", { id: "dp", type: "text", class: "sc", inputmode: "numeric", value: d.pots, onchange: e => { if (isInt(e.target.value)) d.pots = Math.min(8, Math.max(2, +e.target.value)); e.target.value = d.pots; } })), sameBox), teamPicker(d.selected));
+    sec.append(err, h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: () => {
+      try {
+        const ids = [...d.selected];
+        d.ucl = createTournament({ id: "draft", name: d.name.trim() || "Champions League", preset: "swiss", teamIds: ids, roster: roster(), cfg: { pots: d.pots, avoidCountry: !d.allowSame } });
+        ui.fx = null; ui.fxOpen = true;
+        render();
+      } catch (e) { d.ucl = null; err.textContent = e.message; }
+    } }, d.ucl ? "Redraw league phase" : "Draw league phase")));
   } else {
     sec.append(h("p", { class: "hint" }, "Start with empty groups and put each team where you want it."));
     sec.append(h("div", { class: "row top-align" }, numRow()), teamPicker(d.selected));
@@ -591,6 +651,27 @@ function drawView() {
     } }, d.board ? "Start over" : "Set up groups")));
   }
   root.append(sec);
+
+  if (d.method === "ucl" && d.ucl) {
+    const u = d.ucl, st = u.stages[0], R = u.roster, nm = id => (R[id] ? R[id].name : "?");
+    const ps = h("section", null, h("h2", null, "Pots"));
+    st.pots.forEach((p, i) => ps.append(h("p", { class: "pot" }, h("strong", null, ((st.potNames && st.potNames[i]) || "Pot " + (i + 1)) + ": "), p.map(nm).join(", "))));
+    if (st.conflicts) ps.append(h("p", { class: "hint" }, st.conflicts + " match(es) between teams of the same country could not be avoided."));
+    root.append(ps);
+    const fe = fixtureEditor(u, () => render());
+    fe.open = true;
+    root.append(h("section", null, fe));
+    if (ui.msg) { root.append(h("p", { class: "note" }, ui.msg)); ui.msg = ""; }
+    const err3 = h("p", { class: "err" });
+    root.append(h("section", null, h("label", { for: "un" }, "Tournament name"), h("input", { id: "un", type: "text", value: d.name, placeholder: "e.g. UCL 2026/27", onchange: e => (d.name = e.target.value) }), err3,
+      h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: () => {
+        u.id = uid(); u.name = d.name.trim() || "Champions League";
+        state.tournaments.push(u);
+        d.ucl = null; ui.fx = null; ui.fxOpen = false;
+        ui.tab = "tournaments"; ui.tid = u.id; ui.stageIdx = null; ui.sub = "fixtures"; ui.filter = state.myTeamId && u.roster[state.myTeamId] ? "mine" : "all"; ui.msg = "Tournament created from your draw.";
+        commit(); window.scrollTo(0, 0);
+      } }, "Create tournament from this draw"))));
+  }
 
   if (d.board) {
     const R = roster(), b = d.board, nm = id => (R[id] ? R[id].name : "?");

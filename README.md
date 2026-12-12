@@ -43,6 +43,8 @@ npm start    # serves public/ at http://localhost:8080
 - **Paste your own groups or pots.** In New tournament, choose "Paste my own pots / groups". Put one team per line with a blank line between groups (for example 4 groups of 9). Names are matched to your saved teams (so "Man City" finds "Manchester City") and keep their ratings and countries. For the league phase each pasted group is a pot, and every team plays 2 opponents from each pot (8 games with 4 pots). Unknown names can be added as new teams with one button.
 - **Same country.** Tick "Allow teams from the same country" to turn the country separation off. It is off by default.
 - **Group draw tool.** Draw at random, paste your own groups, or place teams by hand. After any of these, use "Move to…" on a team to change its group. Same-country teams in a group are marked.
+- **Edit my fixtures (Champions League style).** In a league-phase tournament, open **Edit my fixtures** before any match is played. For each pot choose who your team hosts and who it visits (picking a team you already have in the other slot swaps them). Everything else is adjusted automatically: every team still plays 2 opponents from each pot, and only the fixtures that involve your pot change.
+- **Draw tool → League phase.** Choose *League phase (Champions League style)* as the method, draw it, edit your own team's opponents, then press *Create tournament from this draw*.
 - **Export.** In a table view use "Copy for Sheets" (paste straight into a sheet), CSV, or Excel (.xlsx). Columns: Pos Team P W D L GF GA GD Pts.
 - **Manual results.** Any result can be typed in or changed, including earlier rounds. Changing an earlier round asks first and removes later rounds.
 

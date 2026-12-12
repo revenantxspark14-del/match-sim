@@ -1,7 +1,7 @@
 import { mulberry32, hashStr, shuffle } from "./rng.js";
 import { playMatch, playExtraTime, shootout } from "./sim.js";
 import { computeTable, compareRows } from "./table.js";
-import { splitPots, swissFixtures, roundRobin, drawGroups, byRating } from "./fixtures.js";
+import { splitPots, swissFixtures, roundRobin, drawGroups, byRating, opponentsByPot } from "./fixtures.js";
 import { resolveTie, legPlayed, uclKnockout, seededKnockout, advanceKnockout, isPow2 } from "./bracket.js";
 
 export const PRESETS = {
@@ -84,6 +84,35 @@ export function createTournament({ id, name, preset, teamIds, cfg, roster, seed 
     t.stages.push(st);
   } else throw new Error("Unknown tournament type.");
   return t;
+}
+
+/* ---------- editing your own league-phase fixtures ---------- */
+
+/** True while the league phase of a Champions League style tournament can still be edited. */
+export const canEditMyFixtures = (t, me) => t.preset === "swiss" && !!me && !!t.roster[me] && t.stages.length === 1 && !anyPlayed(t);
+
+/** Your current opponents per pot: [{ home, away }]. home = team you host, away = team that hosts you. */
+export function myOpponents(t, me) {
+  const st = t.stages[0];
+  return opponentsByPot(st.fixtures, st.pots, me);
+}
+
+/**
+ * Sets your team's opponents (picks: [{ home, away }] per pot) and redraws only what has to change.
+ * Fixtures between other pots stay as they were. Throws an Error with a plain message if the picks don't work.
+ */
+export function setMyOpponents(t, me, picks, rng = nextRng(t)) {
+  if (!canEditMyFixtures(t, me)) throw new Error("Fixtures can only be edited before any match is played.");
+  const st = t.stages[0];
+  const potNames = st.potNames || st.pots.map((_, i) => "Pot " + (i + 1));
+  const { fixtures, conflicts } = swissFixtures(st.pots, t.roster, rng, {
+    avoidCountry: t.cfg.avoidCountry,
+    pin: { team: me, picks: Object.fromEntries(picks.map((k, i) => [i, k])), potNames },
+    prev: st.fixtures,
+  });
+  st.fixtures = leagueFixtures(st.id, fixtures, null);
+  st.conflicts = conflicts;
+  return st;
 }
 
 /* ---------- reading state ---------- */

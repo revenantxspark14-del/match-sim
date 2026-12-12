@@ -29,20 +29,55 @@ export function splitPots(ids, roster, potCount) {
  * (one at home, one away), including its own pot. With 4 pots that is 8 games each.
  * 36 teams in 4 pots of 9 gives 144 matches.
  */
-export function swissFixtures(pots, roster, rng, { avoidCountry = true, attempts = 600 } = {}) {
+export function swissFixtures(pots, roster, rng, { avoidCountry = true, attempts = 600, pin = null, prev = null } = {}) {
   const n = pots[0].length;
   if (pots.some(p => p.length !== n)) throw new Error("All pots must hold the same number of teams.");
   if (n < 3) throw new Error("Each pot needs at least 3 teams.");
   const conflictsOf = fx => fx.filter(f => country(roster, f.home) && country(roster, f.home) === country(roster, f.away)).length;
+  // pin = { team, picks: { [potIndex]: { home, away } } } fixes your team's opponents.
+  // home = the opponent you host, away = the opponent who hosts you. Everything else is still drawn at random.
+  const me = pin ? pin.team : null;
+  const myPot = me ? pots.findIndex(p => p.includes(me)) : -1;
+  if (pin && myPot < 0) throw new Error("Your team is not in this tournament.");
+  const pick = q => {
+    if (!pin || !pin.picks || !pin.picks[q]) return null;
+    const { home, away } = pin.picks[q];
+    if (!home || !away) return null;
+    const name = id => (roster[id] ? roster[id].name : "?");
+    if (home === away) throw new Error(`Pick two different opponents from ${pin.potNames && pin.potNames[q] || "pot " + (q + 1)}.`);
+    for (const id of [home, away]) {
+      if (id === me) throw new Error("Your team can't play itself.");
+      if (!pots[q].includes(id)) throw new Error(`${name(id)} is not in ${pin.potNames && pin.potNames[q] || "pot " + (q + 1)}.`);
+    }
+    return { home, away };
+  };
+  const without = (list, ...ids) => list.filter(x => !ids.includes(x));
   // Each block of fixtures (one pot against itself, or two pots against each other) is independent,
   // so retry each block on its own until no two teams from the same country meet.
   const within = p => {
+    const k = p === myPot ? pick(p) : null;
+    if (k) {
+      const mid = shuffle(without(pots[p], me, k.home, k.away), rng);
+      const perm = [me, k.home, ...mid, k.away];
+      return perm.map((t, i) => ({ home: t, away: perm[(i + 1) % n] }));
+    }
     const perm = shuffle(pots[p], rng);
     return perm.map((t, i) => ({ home: t, away: perm[(i + 1) % n] }));
   };
   const cross = (p, q) => {
-    const A = shuffle(pots[p], rng);
-    const B = shuffle(pots[q], rng);
+    let A, B;
+    const kq = p === myPot ? pick(q) : null; // my team is in A, opponents come from B
+    const kp = q === myPot ? pick(p) : null; // my team is in B, opponents come from A
+    if (kq) {
+      A = [me, ...shuffle(without(pots[p], me), rng)];
+      B = [kq.home, ...shuffle(without(pots[q], kq.home, kq.away), rng), kq.away];
+    } else if (kp) {
+      A = [kp.away, kp.home, ...shuffle(without(pots[p], kp.home, kp.away), rng)];
+      B = [me, ...shuffle(without(pots[q], me), rng)];
+    } else {
+      A = shuffle(pots[p], rng);
+      B = shuffle(pots[q], rng);
+    }
     const fx = [];
     for (let i = 0; i < n; i++) {
       fx.push({ home: A[i], away: B[i] });
@@ -61,11 +96,26 @@ export function swissFixtures(pots, roster, rng, { avoidCountry = true, attempts
     return { fx: b, c: bc };
   };
   const fixtures = [];
-  let conflicts = 0;
-  const add = r => { fixtures.push(...r.fx); conflicts += r.c; };
-  for (let p = 0; p < pots.length; p++) add(best(() => within(p)));
-  for (let p = 0; p < pots.length; p++) for (let q = p + 1; q < pots.length; q++) add(best(() => cross(p, q)));
-  return { fixtures, conflicts };
+  const add = (r, touchesMe, size) => {
+    // A block that does not involve your pot is copied from the previous draw, so only your pot's blocks change.
+    if (prev && pin && !touchesMe) fixtures.push(...prev.slice(fixtures.length, fixtures.length + size).map(f => ({ home: f.home, away: f.away })));
+    else fixtures.push(...r().fx);
+  };
+  for (let p = 0; p < pots.length; p++) add(() => best(() => within(p)), p === myPot, n);
+  for (let p = 0; p < pots.length; p++) for (let q = p + 1; q < pots.length; q++) add(() => best(() => cross(p, q)), p === myPot || q === myPot, 2 * n);
+  return { fixtures, conflicts: conflictsOf(fixtures) };
+}
+
+/** Your team's opponents in a league-phase draw, per pot: { home: team you host, away: team that hosts you }. */
+export function opponentsByPot(fixtures, pots, me) {
+  return pots.map(pot => {
+    const out = { home: null, away: null };
+    for (const f of fixtures) {
+      if (f.home === me && pot.includes(f.away)) out.home = f.away;
+      else if (f.away === me && pot.includes(f.home)) out.away = f.home;
+    }
+    return out;
+  });
 }
 
 /** Round robin with matchdays (circle method). double = home and away. */
