@@ -2,13 +2,14 @@ import { state, save, load, adopt, uid, sampleTeams } from "./storage.js";
 import { DEFAULT_OPTS, oddsFor } from "./sim.js";
 import { mulberry32 } from "./rng.js";
 import { drawGroups, byRating } from "./fixtures.js";
-import { legPlayed } from "./bracket.js";
+import { legPlayed, roundDone } from "./bracket.js";
+import { finalRankings } from "./rankings.js";
 import { parseGroups, problems } from "./customgroups.js";
 import { tableMatrix, toCSV, toTSV, toXlsx } from "./export.js";
 import {
   PRESETS, DEFAULT_CFG, createTournament, currentStage, stageComplete, stageTables, champion, runSim, advance, undoAdvance,
   simulateFixture, simulateTie, refreshTie, statusText, anyPlayed, involves, nextRng,
-  canEditMyFixtures, myOpponents, setMyOpponents,
+  canEditMyFixtures, myOpponents, setMyOpponents, settleChampion,
 } from "./tournament.js";
 
 /* ---------- small helpers ---------- */
@@ -273,14 +274,14 @@ function makerView() {
     const g = c.cfg;
     if (c.preset === "swiss") {
       optsBox.append(h("div", { class: "row top-align" }, field("Pots", numIn("pots", 2, 8)), field("Direct to round of 16", h("select", { onchange: e => { g.direct = +e.target.value; updateInfo(); } }, [2, 4, 8, 16].map(v => h("option", { value: v, selected: g.direct === v }, v)))),),
-        chk("playoff", "Knockout play-off round (next " + "2 × direct places)"), sameCountry("Allow teams from the same country to meet"),
+        chk("playoff", "Knockout play-off round (next " + "2 × direct places)"), sameCountry("Allow teams from the same country to meet"), chk("thirdPlace", "Third-place playoff (decides 3rd and 4th in the final rankings)"),
         h("div", { class: "row top-align" }, legsSel("playoffLegs", "Play-off"), legsSel("koLegs", "Round of 16 to semi-finals"), legsSel("finalLegs", "Final")));
     } else if (c.preset === "groups") {
       optsBox.append(h("div", { class: "row top-align" }, field("Groups", numIn("groups", 1, 16)), field("Advance per group", numIn("advance", 1, 8)), field("Best extra teams", numIn("extra", 0, 16))),
-        chk("double", "Home and away in groups"), sameCountry("Allow teams from the same country in the same group"),
+        chk("double", "Home and away in groups"), sameCountry("Allow teams from the same country in the same group"), chk("thirdPlace", "Third-place playoff"),
         h("div", { class: "row top-align" }, legsSel("koLegs", "Knockout rounds"), legsSel("finalLegs", "Final")));
     } else if (c.preset === "league") optsBox.append(chk("double", "Home and away (double round robin)"));
-    else optsBox.append(h("div", { class: "row top-align" }, field("Seeding", h("select", { onchange: e => (g.seeding = e.target.value) }, [["rating", "By rating"], ["random", "Random draw"]].map(([v, l]) => h("option", { value: v, selected: g.seeding === v }, l)))), legsSel("koLegs", "Rounds"), legsSel("finalLegs", "Final")));
+    else optsBox.append(chk("thirdPlace", "Third-place playoff"), h("div", { class: "row top-align" }, field("Seeding", h("select", { onchange: e => (g.seeding = e.target.value) }, [["rating", "By rating"], ["random", "Random draw"]].map(([v, l]) => h("option", { value: v, selected: g.seeding === v }, l)))), legsSel("koLegs", "Rounds"), legsSel("finalLegs", "Final")));
     updateInfo();
   };
   sec.append(
@@ -422,6 +423,7 @@ function tournamentView(t) {
   tools.append(h("button", { type: "button", onclick: () => { ui.msg = ""; render(); } }, "Refresh"));
   head.append(tools);
   root.append(head);
+  { const fin = finalRankingsView(t); if (fin) root.append(fin); }
   if (t.preset === "swiss" && t.stages.length === 1) root.append(h("section", null, fixtureEditor(t, commit)));
 
   const last = t.stages.length - 1;
@@ -450,7 +452,7 @@ function tournamentView(t) {
   }
   if (editable && st.type === "ko" && !st.champion) {
     const round = st.rounds[st.rounds.length - 1];
-    if (round.entries.every(e => e.kind === "bye" || e.winner)) root.append(h("section", null, h("p", null, round.name + " is finished."),
+    if (roundDone(round)) root.append(h("section", null, h("p", null, round.name + " is finished."),
       h("button", { type: "button", class: "primary", onclick: () => { advance(t); ui.msg = ""; commit(); } }, "Create next round")));
   }
   return root;
@@ -458,6 +460,42 @@ function tournamentView(t) {
 
 function nameCell(t, id, extra) {
   return h("span", { class: isMine(id) ? "tn mine" : "tn" }, teamName(t, id), extra);
+}
+
+/** "Export points table": Copy for Sheets, CSV and Excel. Used by the league tables and the final rankings. */
+function exportBar({ sections, sheets, base }) {
+  const say = h("span", { class: "hint" });
+  return h("div", null, h("h3", null, "Export points table"),
+    h("div", { class: "row" },
+      h("button", { type: "button", onclick: async () => { say.textContent = (await copyText(toTSV(sections()))) ? "Copied. Paste into Google Sheets or Excel." : "Copy was blocked. Use a download instead."; } }, "Copy for Sheets"),
+      h("button", { type: "button", onclick: () => downloadBlob(new Blob([toCSV(sections())], { type: "text/csv;charset=utf-8" }), base + ".csv") }, "CSV"),
+      h("button", { type: "button", onclick: () => downloadBlob(new Blob([toXlsx(sheets())], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), base + ".xlsx") }, "Excel (.xlsx)")),
+    say);
+}
+
+/** FINAL TOURNAMENT RANKINGS: appears when the tournament has ended. Null while it is still going. */
+function finalRankingsView(t) {
+  const rows = finalRankings(t);
+  if (!rows) return null;
+  const sec = h("section", { class: "final" }, h("h2", null, "FINAL TOURNAMENT RANKINGS"));
+  const cols = ["#", "Team", "P", "W", "D", "L", "GF", "GA", "GD", "Pts"];
+  const someOut = rows.some(r => r.ko) && rows.some(r => !r.ko);
+  const body = rows.map(r => h("tr", { class: (someOut && r.ko ? "z1" : "") + (isMine(r.id) ? " mine" : "") },
+    h("td", null, r.pos),
+    h("td", { class: "tl" }, teamName(t, r.id), r.finish ? h("small", { class: "fin" }, " · " + r.finish) : null),
+    h("td", null, r.p), h("td", null, r.w), h("td", null, r.d), h("td", null, r.l), h("td", { class: "opt" }, r.gf), h("td", { class: "opt" }, r.ga),
+    h("td", null, (r.gd > 0 ? "+" : "") + r.gd), h("td", { class: "pts" }, r.pts)));
+  sec.append(h("div", { class: "scroll" }, h("table", { class: "league" }, h("thead", null, h("tr", null, cols.map((c, i) => h("th", { class: (i === 1 ? "tl " : "") + (c === "GF" || c === "GA" ? "opt" : "") }, c)))), h("tbody", null, body))));
+  if (someOut) sec.append(h("div", { class: "legend" }, h("span", { class: "lg z1" }, "Reached the knockout rounds")));
+  const nameOf = id => teamName(t, id);
+  // Same matrix, same copy code and same columns as the league table.
+  sec.append(exportBar({
+    sections: () => [{ title: null, matrix: tableMatrix(finalRankings(t) || [], nameOf) }],
+    sheets: () => [{ name: "Final rankings", matrix: tableMatrix(finalRankings(t) || [], nameOf) }],
+    base: fileSlug(t.name + " final rankings"),
+  }));
+  sec.append(h("p", { class: "hint" }, "Top of the table: champion, runner-up, third-place playoff winner and loser. Then the other knockout teams by how late they went out and how narrow the defeat was (league-phase position breaks ties). All other teams keep their league-phase order. P W D L GF GA GD Pts are league-phase records."));
+  return sec;
 }
 
 function leagueStage(t, st, guard) {
@@ -485,15 +523,11 @@ function leagueStage(t, st, guard) {
     {
       const tables = stageTables(st);
       const nameOf = id => teamName(t, id);
-      const sections = () => tables.map(tb => ({ title: tables.length > 1 ? tb.name : null, matrix: tableMatrix(tb.rows, nameOf) }));
-      const base = fileSlug(t.name + " " + st.name);
-      const say = h("span", { class: "hint" });
-      sec.append(h("h3", null, "Export points table"),
-        h("div", { class: "row" },
-          h("button", { type: "button", onclick: async () => { say.textContent = (await copyText(toTSV(sections()))) ? "Copied. Paste into Google Sheets or Excel." : "Copy was blocked. Use a download instead."; } }, "Copy for Sheets"),
-          h("button", { type: "button", onclick: () => downloadBlob(new Blob([toCSV(sections())], { type: "text/csv;charset=utf-8" }), base + ".csv") }, "CSV"),
-          h("button", { type: "button", onclick: () => downloadBlob(new Blob([toXlsx(tables.map((tb, i) => ({ name: tb.name || st.name || "Table " + (i + 1), matrix: tableMatrix(tb.rows, nameOf) })))], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), base + ".xlsx") }, "Excel (.xlsx)")),
-        say);
+      sec.append(exportBar({
+        sections: () => tables.map(tb => ({ title: tables.length > 1 ? tb.name : null, matrix: tableMatrix(tb.rows, nameOf) })),
+        sheets: () => tables.map((tb, i) => ({ name: tb.name || st.name || "Table " + (i + 1), matrix: tableMatrix(tb.rows, nameOf) })),
+        base: fileSlug(t.name + " " + st.name),
+      }));
     }
     if (st.conflicts) sec.append(h("p", { class: "hint" }, `${st.conflicts} match${st.conflicts === 1 ? "" : "es"} between teams of the same country could not be avoided.`));
     if (st.kind === "swiss") sec.append(h("p", { class: "hint" }, "Ties on points are split by goal difference, goals scored, wins, then a fixed coin flip."));
@@ -539,6 +573,8 @@ function leagueStage(t, st, guard) {
 }
 
 function tieCard(t, tie, guard, rank) {
+  // After any edit, name the champion again if the final (and third-place playoff) are finished, so the final rankings follow edits.
+  const commitTie = () => { settleChampion(t); commit(); };
   const card = h("div", { class: "tie" + (tie.winner ? " done" : "") });
   const seed = id => (rank[id] ? " (#" + rank[id] + ")" : "");
   card.append(h("div", { class: "tiehead" }, nameCell(t, tie.a, h("small", null, seed(tie.a))), h("span", { class: "vs" }, "vs"), nameCell(t, tie.b, h("small", null, seed(tie.b)))));
@@ -547,8 +583,8 @@ function tieCard(t, tie, guard, rank) {
       h("span", { class: "lbl" }, tie.legs.length === 2 ? "Leg " + (i + 1) : tie.neutral ? "Neutral venue" : "Match"),
       h("span", { class: "fh" }, nameCell(t, l.home)),
       scoreBoxes(l.hg, l.ag, {
-        onSet: (a, b) => { if (!guard()) return render(); l.hg = a; l.ag = b; refreshTie(tie); commit(); },
-        onClear: () => { if (!guard()) return render(); l.hg = null; l.ag = null; refreshTie(tie); commit(); } }),
+        onSet: (a, b) => { if (!guard()) return render(); l.hg = a; l.ag = b; refreshTie(tie); commitTie(); },
+        onClear: () => { if (!guard()) return render(); l.hg = null; l.ag = null; refreshTie(tie); commitTie(); } }),
       h("span", { class: "fa" }, nameCell(t, l.away))));
   });
   const agg = tie.legs.every(legPlayed) ? (() => { let a = 0, b = 0; for (const l of tie.legs) { if (l.home === tie.a) { a += l.hg; b += l.ag; } else { a += l.ag; b += l.hg; } } return [a, b]; })() : null;
@@ -557,18 +593,18 @@ function tieCard(t, tie, guard, rank) {
   if (agg && (agg[0] === agg[1] || tie.et)) {
     card.append(h("div", { class: "leg" }, h("span", { class: "lbl" }, "Extra time"), h("span", { class: "fh" }, nameCell(t, tie.a)),
       scoreBoxes(tie.et ? tie.et.a : null, tie.et ? tie.et.b : null, {
-        onSet: (a, b) => { if (!guard()) return render(); tie.et = { a, b }; refreshTie(tie); commit(); }, onClear: () => { if (!guard()) return render(); tie.et = null; refreshTie(tie); commit(); } }), h("span", { class: "fa" }, nameCell(t, tie.b))));
+        onSet: (a, b) => { if (!guard()) return render(); tie.et = { a, b }; refreshTie(tie); commitTie(); }, onClear: () => { if (!guard()) return render(); tie.et = null; refreshTie(tie); commitTie(); } }), h("span", { class: "fa" }, nameCell(t, tie.b))));
   }
   if (levelNow) {
     card.append(h("div", { class: "leg" }, h("span", { class: "lbl" }, "Penalties"), h("span", { class: "fh" }, nameCell(t, tie.a)),
       scoreBoxes(tie.pens ? tie.pens.a : null, tie.pens ? tie.pens.b : null, {
-        onSet: (a, b) => { if (a === b) return; if (!guard()) return render(); tie.pens = { a, b }; refreshTie(tie); commit(); }, onClear: () => { if (!guard()) return render(); tie.pens = null; refreshTie(tie); commit(); } }), h("span", { class: "fa" }, nameCell(t, tie.b))));
+        onSet: (a, b) => { if (a === b) return; if (!guard()) return render(); tie.pens = { a, b }; refreshTie(tie); commitTie(); }, onClear: () => { if (!guard()) return render(); tie.pens = null; refreshTie(tie); commitTie(); } }), h("span", { class: "fa" }, nameCell(t, tie.b))));
   }
   if (tie.winner) card.append(h("div", { class: "adv" }, "→ ", teamName(t, tie.winner), " advance" + (tie.winner === tie.a || tie.winner === tie.b ? "s" : ""), tie.pens ? ` on penalties (${tie.pens.a}–${tie.pens.b})` : tie.et ? " after extra time" : ""));
   else if (agg && levelNow) card.append(h("div", { class: "hint" }, "Level. Add extra time (optional) and penalties."));
   card.append(h("div", { class: "row" },
-    h("button", { type: "button", class: "mini", onclick: () => { if (!guard()) return; simulateTie(t, tie, state.opts, nextRng(t)); commit(); } }, tie.legs.some(legPlayed) && !tie.winner ? "Sim the rest" : "Sim"),
-    tie.legs.some(legPlayed) ? h("button", { type: "button", class: "mini", onclick: () => { if (!guard()) return; tie.legs.forEach(l => { l.hg = null; l.ag = null; }); tie.et = null; tie.pens = null; tie.winner = null; commit(); } }, "Clear") : null));
+    h("button", { type: "button", class: "mini", onclick: () => { if (!guard()) return; simulateTie(t, tie, state.opts, nextRng(t)); commitTie(); } }, tie.legs.some(legPlayed) && !tie.winner ? "Sim the rest" : "Sim"),
+    tie.legs.some(legPlayed) ? h("button", { type: "button", class: "mini", onclick: () => { if (!guard()) return; tie.legs.forEach(l => { l.hg = null; l.ag = null; }); tie.et = null; tie.pens = null; tie.winner = null; commitTie(); } }, "Clear") : null));
   return card;
 }
 
@@ -581,6 +617,7 @@ function koStage(t, st, guardFor) {
       if (e.kind === "bye") sec.append(h("div", { class: "bye" }, nameCell(t, e.team, h("small", null, st.rank[e.team] ? " (#" + st.rank[e.team] + ")" : "")), h("span", { class: "chip" }, "bye")));
       else sec.append(tieCard(t, e, guardFor(ri), st.rank));
     });
+    if (round.third) sec.append(h("h3", null, "Third-place playoff"), tieCard(t, round.third, guardFor(ri), st.rank));
     root.append(sec);
   });
   if (st.champion) root.append(h("section", null, h("div", { class: "champ" }, "🏆 Champion: ", h("strong", null, teamName(t, st.champion)))));

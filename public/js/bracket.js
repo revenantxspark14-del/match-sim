@@ -124,6 +124,12 @@ export function uclKnockout(stage, ranking, cfg, rng, shuffle) {
   return stage;
 }
 
+/** All ties still to play or played in a round, including the third-place playoff on the final round. */
+export const roundTies = round => [...round.entries.filter(e => e.kind === "tie"), ...(round.third ? [round.third] : [])];
+
+/** True when every tie of the round (and its third-place playoff, if any) has a winner. */
+export const roundDone = round => round.entries.every(e => e.kind === "bye" || e.winner) && (!round.third || !!round.third.winner);
+
 /** Winners (and bye teams) of a round, in bracket order. Null if the round is not finished. */
 export function roundWinners(round) {
   const out = [];
@@ -142,6 +148,7 @@ export function advanceKnockout(stage, cfg) {
   const w = roundWinners(last);
   if (!w) return false;
   if (w.length === 1) {
+    if (last.third && !last.third.winner) return false; // the tournament ends after the third-place playoff
     stage.champion = w[0];
     return true;
   }
@@ -154,6 +161,13 @@ export function advanceKnockout(stage, cfg) {
     const [a, b] = stage.rank[w[i]] <= stage.rank[w[i + 1]] ? [w[i], w[i + 1]] : [w[i + 1], w[i]];
     entries.push(makeTie(`${stage.id}:${ri}:${i / 2}`, a, b, legs, neutral));
   }
-  stage.rounds.push({ name: roundName(S), legs, entries });
+  const round = { name: roundName(S), legs, entries };
+  // Third-place playoff between the two semi-final losers (only when both semi-finals were played).
+  if (cfg.thirdPlace && S === 2 && last.entries.length === 2 && last.entries.every(e => e.kind === "tie" && e.winner)) {
+    const losers = last.entries.map(e => (e.winner === e.a ? e.b : e.a));
+    const [a, b] = stage.rank[losers[0]] <= stage.rank[losers[1]] ? losers : [losers[1], losers[0]];
+    round.third = makeTie(`${stage.id}:${ri}:third`, a, b, legs, neutral);
+  }
+  stage.rounds.push(round);
   return true;
 }

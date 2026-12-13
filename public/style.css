@@ -116,3 +116,5 @@ ul.checks label{flex:1;min-width:0;display:flex;justify-content:space-between;ga
 .gcard.pool { border-style: dashed; }
 details.fxedit > summary { cursor: pointer; font-weight: 700; padding: .3rem 0; }
 details.fxedit h3 small { color: var(--muted); font-weight: 400; }
+section.final h2 { letter-spacing: .04em; }
+small.fin { color: var(--muted); font-weight: 400; }

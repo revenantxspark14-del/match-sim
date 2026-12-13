@@ -2,7 +2,7 @@ import { mulberry32, hashStr, shuffle } from "./rng.js";
 import { playMatch, playExtraTime, shootout } from "./sim.js";
 import { computeTable, compareRows } from "./table.js";
 import { splitPots, swissFixtures, roundRobin, drawGroups, byRating, opponentsByPot } from "./fixtures.js";
-import { resolveTie, legPlayed, uclKnockout, seededKnockout, advanceKnockout, isPow2 } from "./bracket.js";
+import { resolveTie, legPlayed, uclKnockout, seededKnockout, advanceKnockout, isPow2, roundTies, roundDone } from "./bracket.js";
 
 export const PRESETS = {
   swiss: { label: "League phase + knockouts (Champions League style)" },
@@ -12,10 +12,10 @@ export const PRESETS = {
 };
 
 export const DEFAULT_CFG = {
-  swiss: { pots: 4, direct: 8, playoff: true, avoidCountry: true, playoffLegs: 2, koLegs: 2, finalLegs: 1, neutralFinal: true },
-  groups: { groups: 4, advance: 2, extra: 0, double: false, avoidCountry: true, koLegs: 2, finalLegs: 1, neutralFinal: true },
+  swiss: { pots: 4, direct: 8, playoff: true, avoidCountry: true, playoffLegs: 2, koLegs: 2, finalLegs: 1, neutralFinal: true, thirdPlace: true },
+  groups: { groups: 4, advance: 2, extra: 0, double: false, avoidCountry: true, koLegs: 2, finalLegs: 1, neutralFinal: true, thirdPlace: true },
   league: { double: true },
-  cup: { seeding: "rating", koLegs: 1, finalLegs: 1, neutralFinal: true },
+  cup: { seeding: "rating", koLegs: 1, finalLegs: 1, neutralFinal: true, thirdPlace: true },
 };
 
 export function nextRng(t) {
@@ -240,12 +240,12 @@ export function runSim(t, { opt, myId = null, includeMine = false, untilEnd = fa
     } else {
       if (st.champion) return { simulated, blocked: false };
       const round = st.rounds[st.rounds.length - 1];
-      for (const e of round.entries) {
-        if (e.kind !== "tie" || e.winner || (!includeMine && involves(e, myId))) continue;
+      for (const e of roundTies(round)) {
+        if (e.winner || (!includeMine && involves(e, myId))) continue;
         simulateTie(t, e, opt, nextRng(t));
         simulated++;
       }
-      if (!round.entries.every(e => e.kind === "bye" || e.winner)) return { simulated, blocked: true };
+      if (!roundDone(round)) return { simulated, blocked: true };
       advance(t);
       if (!untilEnd || st.champion) return { simulated, blocked: false };
     }
@@ -263,8 +263,20 @@ export function statusText(t) {
     return `${st.name}: ${st.fixtures.length - left} of ${st.fixtures.length} matches played`;
   }
   const r = st.rounds[st.rounds.length - 1];
-  const left = r.entries.filter(e => e.kind === "tie" && !e.winner).length;
+  const left = roundTies(r).filter(e => !e.winner).length;
   return `${r.name}: ${left} tie${left === 1 ? "" : "s"} to play`;
+}
+
+/**
+ * After a result in the final or the third-place playoff is entered or changed, names the champion again
+ * once both are finished, so the final rankings follow every edit. Does nothing earlier in the tournament.
+ */
+export function settleChampion(t) {
+  const st = currentStage(t);
+  if (st.type !== "ko" || st.champion) return false;
+  const round = st.rounds[st.rounds.length - 1];
+  if (round.entries.length !== 1 || round.entries[0].kind !== "tie" || !roundDone(round)) return false;
+  return advance(t);
 }
 
 /** Steps back one round or stage so results can be edited. Returns true if something changed. */
@@ -278,5 +290,5 @@ export function undoAdvance(t) {
 }
 
 export function anyPlayed(t) {
-  return t.stages.some(st => (st.type === "league" ? st.fixtures.some(f => f.played) : st.rounds.some(r => r.entries.some(e => e.kind === "tie" && e.legs.some(legPlayed)))));
+  return t.stages.some(st => (st.type === "league" ? st.fixtures.some(f => f.played) : st.rounds.some(r => roundTies(r).some(e => e.legs.some(legPlayed)))));
 }
