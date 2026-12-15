@@ -118,3 +118,25 @@ details.fxedit > summary { cursor: pointer; font-weight: 700; padding: .3rem 0; 
 details.fxedit h3 small { color: var(--muted); font-weight: 400; }
 section.final h2 { letter-spacing: .04em; }
 small.fin { color: var(--muted); font-weight: 400; }
+
+/* format builder and tournament tools */
+.stack-s{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.stagecard{border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:12px;background:var(--bg)}
+details.sub{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-top:10px;background:var(--bg)}
+details.sub>summary{cursor:pointer;font-weight:700;padding:2px 0}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.chips .chip button.x{padding:0 4px}
+label.check.inline{margin-top:0}
+.rn{min-width:6rem}
+ol.tbl,ol.flow{margin:8px 0;padding-left:1.4rem}
+ol.tbl li{padding:3px 0}
+ol.tbl li>span{margin-right:8px}
+ol.tbl li button{margin-left:4px}
+ol.flow li{margin:8px 0}
+ol.flow li .chip{margin-left:8px}
+.row.tight{margin-top:4px}
+.scroll.tall{max-height:320px;overflow:auto}
+.fxb{display:inline-flex;gap:4px}
+.fxr{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto}
+.tie select.mv{width:auto;max-width:14rem}
+.tbrow{display:flex;gap:6px;align-items:center}

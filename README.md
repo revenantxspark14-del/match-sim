@@ -50,5 +50,18 @@ npm start    # serves public/ at http://localhost:8080
 - **Export.** In a table view use "Copy for Sheets" (paste straight into a sheet), CSV, or Excel (.xlsx). Columns: Pos Team P W D L GF GA GD Pts.
 - **Manual results.** Any result can be typed in or changed, including earlier rounds. Changing an earlier round asks first and removes later rounds.
 
+## Custom formats, national teams and full control (new)
+
+- **National teams.** Teams tab → *National teams*: 81 national teams with flags, confederations and rough strength ratings (estimates, edit them freely). Add all, one or more confederations, or only the strongest N.
+- **Format builder.** Tournaments → New tournament. Start from a ready-made format (World Cup 48 and 32, Euros, Copa América, two group stages, Champions League, classic and away-goals cups, leagues, play-offs, knockout cup) or build your own from stages: **Groups**, **League**, **League phase with pots**, **Knockout**. Each stage sends its best teams to the next. A live summary shows how many teams each stage gets and warns about anything that does not work. Save your formats, or copy and paste them as text.
+- **Teams advancing.** Top N per group, plus any number of "best M teams finishing in place P" rules (best third places etc.), league cut-offs, and Champions League style direct places + play-off. While a stage is on (or paused at its end), *Teams going through* shows who is in and lets you reorder, remove or add teams by hand.
+- **Knockouts.** Seeded, random, or group-winner-v-runner-up brackets; keep group mates apart; fixed bracket, re-seed or fresh draw every round; one or two legs per round (or per single round); neutral venues; third-place playoff. Level ties: away goals, extra time, penalties, then higher seed or coin toss. Edit the pairings and rules of the current round before it is played, or set a winner by hand (walkover).
+- **Tables.** Points for win/draw/loss, tie-break order (head-to-head, goal difference, goals, fewest conceded, wins, away goals), bonus or deduction points, 1 to 4 meetings per pair, three ways to draw groups (pots, snake, random).
+- **Matches.** Add a match, swap home and away, or remove a match in any league or group stage.
+- **Hosts and venues.** Neutral ground tournaments, with host nations keeping their home edge and placed first in the draw. Keep teams apart by country or confederation (optionally allow 2 European teams per group).
+- **Per tournament.** Change goals, home advantage and rating strength, and every team's rating, for one tournament only.
+
+Old saved tournaments keep working. `npm test` now also covers the new engine (58 tests).
+
 ## Android APK
 See `docs/APK.md`. `.github/workflows/apk.yml` builds `FixtureSim.apk` on GitHub and posts it under Releases.

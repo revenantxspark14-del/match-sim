@@ -1,6 +1,7 @@
 import { shuffle } from "./rng.js";
 
-const country = (roster, id) => (roster[id] && roster[id].country ? String(roster[id].country).trim().toLowerCase() : "");
+const keyOf = (roster, id, key = "country") => (roster[id] && roster[id][key] ? String(roster[id][key]).trim().toLowerCase() : "");
+const country = (roster, id) => keyOf(roster, id, "country");
 
 /** Teams sorted strongest first. */
 export function byRating(ids, roster) {
@@ -29,11 +30,11 @@ export function splitPots(ids, roster, potCount) {
  * (one at home, one away), including its own pot. With 4 pots that is 8 games each.
  * 36 teams in 4 pots of 9 gives 144 matches.
  */
-export function swissFixtures(pots, roster, rng, { avoidCountry = true, attempts = 600, pin = null, prev = null } = {}) {
+export function swissFixtures(pots, roster, rng, { avoidCountry = true, attempts = 600, pin = null, prev = null, sepKey = "country" } = {}) {
   const n = pots[0].length;
   if (pots.some(p => p.length !== n)) throw new Error("All pots must hold the same number of teams.");
   if (n < 3) throw new Error("Each pot needs at least 3 teams.");
-  const conflictsOf = fx => fx.filter(f => country(roster, f.home) && country(roster, f.home) === country(roster, f.away)).length;
+  const conflictsOf = fx => fx.filter(f => keyOf(roster, f.home, sepKey) && keyOf(roster, f.home, sepKey) === keyOf(roster, f.away, sepKey)).length;
   // pin = { team, picks: { [potIndex]: { home, away } } } fixes your team's opponents.
   // home = the opponent you host, away = the opponent who hosts you. Everything else is still drawn at random.
   const me = pin ? pin.team : null;
@@ -118,8 +119,9 @@ export function opponentsByPot(fixtures, pots, me) {
   });
 }
 
-/** Round robin with matchdays (circle method). double = home and away. */
-export function roundRobin(ids, double, rng) {
+/** Round robin with matchdays (circle method). meetings: true/2 = home and away, false/1 = once, 3 or 4 = more meetings. */
+export function roundRobin(ids, meetings, rng) {
+  const times = meetings === true ? 2 : !meetings ? 1 : Math.max(1, Math.min(6, Math.floor(+meetings)));
   let teams = shuffle(ids, rng);
   if (teams.length % 2) teams.push(null);
   const n = teams.length;
@@ -136,8 +138,9 @@ export function roundRobin(ids, double, rng) {
     teams = [teams[0], teams[n - 1], ...teams.slice(1, n - 1)];
   }
   const out = [];
-  rounds.forEach((games, r) => games.forEach(g => out.push({ ...g, round: r + 1 })));
-  if (double) rounds.forEach((games, r) => games.forEach(g => out.push({ home: g.away, away: g.home, round: rounds.length + r + 1 })));
+  for (let m = 0; m < times; m++) {
+    rounds.forEach((games, r) => games.forEach(g => out.push(m % 2 === 0 ? { ...g, round: m * rounds.length + r + 1 } : { home: g.away, away: g.home, round: m * rounds.length + r + 1 })));
+  }
   return out;
 }
 
@@ -146,44 +149,90 @@ export function roundRobin(ids, double, rng) {
  * Teams from the same country are kept out of the same group when possible.
  * Returns the groups plus the pick order (for a step by step reveal).
  */
-export function drawGroups(ids, roster, groupCount, rng, { avoidCountry = true, attempts = 400 } = {}) {
-  let manual = ids.every(id => Number.isInteger(roster[id].pot) && roster[id].pot >= 1);
+export function drawGroups(ids, roster, groupCount, rng, { avoidCountry = true, attempts = 400, sepKey = "country", caps = null, mode = "pots", hosts = [] } = {}) {
+  const sep = id => keyOf(roster, id, sepKey);
+  const capFor = id => (caps && caps[roster[id] && roster[id][sepKey]] != null ? caps[roster[id][sepKey]] : 1);
+  const hostIds = hosts.filter(h => ids.includes(h)).slice(0, groupCount);
+  const rest = ids.filter(id => !hostIds.includes(id));
+  let manual = mode === "pots" && ids.every(id => Number.isInteger(roster[id].pot) && roster[id].pot >= 1);
   let pots;
   let note = "";
   if (manual) {
     const max = Math.max(...ids.map(id => roster[id].pot));
-    pots = Array.from({ length: max }, (_, i) => ids.filter(id => roster[id].pot === i + 1)).filter(p => p.length);
+    pots = Array.from({ length: max }, (_, i) => rest.filter(id => roster[id].pot === i + 1)).filter(p => p.length);
     if (pots.some(p => p.length > groupCount)) {
       manual = false;
       note = "The Pot numbers on the Teams tab were ignored: one pot has more teams than there are groups. Pots were made from ratings instead.";
     }
   }
-  if (!manual) {
-    const sorted = byRating(ids, roster);
+  if (mode === "random") {
+    pots = null;
+  } else if (!manual) {
+    const sorted = byRating(rest, roster);
     pots = [];
     for (let i = 0; i < sorted.length; i += groupCount) pots.push(sorted.slice(i, i + groupCount));
   }
+  const clash = (groups, g, team) => {
+    const c = sep(team);
+    if (!avoidCountry || !c) return false;
+    return groups[g].filter(t => sep(t) === c).length >= capFor(team);
+  };
   const attempt = () => {
     const groups = Array.from({ length: groupCount }, () => []);
     const steps = [];
     let conflicts = 0;
-    pots.forEach((pot, pi) => {
+    hostIds.forEach((h, gi) => { groups[gi].push(h); steps.push({ pot: 0, team: h, group: gi }); });
+    if (mode === "snake") {
+      // Strongest first, dealt 1..G then G..1, so the groups end up evenly balanced.
+      const sorted = byRating(rest, roster);
+      let dir = 1, g = 0;
+      const open = () => Array.from({ length: groupCount }, (_, i) => i);
+      sorted.forEach((team, k) => {
+        const order = Math.floor((k + hostIds.length) / groupCount) % 2 === 0 ? open() : open().reverse();
+        const pos = (k + hostIds.length) % groupCount;
+        let gi = order[pos];
+        if (clash(groups, gi, team)) {
+          const alt = order.find(x => !clash(groups, x, team) && groups[x].length <= groups[gi].length);
+          if (alt != null) gi = alt; else conflicts++;
+        }
+        groups[gi].push(team);
+        steps.push({ pot: Math.floor(k / groupCount) + 1, team, group: gi });
+      });
+      return { groups, steps, conflicts, pots: [byRating(rest, roster)], note };
+    }
+    const usePots = pots || [shuffle(rest, rng)];
+    const dealt = pots ? pots : usePots;
+    dealt.forEach((pot, pi) => {
       const order = shuffle(pot, rng);
+      if (!pots) {
+        // Fully random: fill the groups evenly, one team at a time.
+        for (const team of order) {
+          const lens = groups.map(g => g.length);
+          const min = Math.min(...lens);
+          const free = groups.map((_, i) => i).filter(i => lens[i] === min);
+          const ok = free.filter(i => !clash(groups, i, team));
+          const choices = ok.length ? ok : free;
+          if (!ok.length && avoidCountry && sep(team)) conflicts++;
+          const g = choices[Math.floor(rng() * choices.length)];
+          groups[g].push(team);
+          steps.push({ pot: 1, team, group: g });
+        }
+        return;
+      }
       // Fill the smallest groups first so uneven pots stay balanced.
       const slots = shuffle([...groups.keys()], rng).sort((a, b) => groups[a].length - groups[b].length).slice(0, pot.length);
       const free = new Set(slots);
       for (const team of order) {
-        const c = country(roster, team);
-        const ok = [...free].filter(g => !(avoidCountry && c && groups[g].some(t => country(roster, t) === c)));
+        const ok = [...free].filter(g => !clash(groups, g, team));
         const choices = ok.length ? ok : [...free];
-        if (!ok.length && avoidCountry && c) conflicts++;
+        if (!ok.length && avoidCountry && sep(team)) conflicts++;
         const g = choices[Math.floor(rng() * choices.length)];
         free.delete(g);
         groups[g].push(team);
         steps.push({ pot: pi + 1, team, group: g });
       }
     });
-    return { groups, steps, conflicts, pots, note };
+    return { groups, steps, conflicts, pots: pots || [rest], note };
   };
   let best = attempt();
   for (let i = 0; i < attempts && best.conflicts > 0; i++) {

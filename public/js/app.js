@@ -1,4 +1,8 @@
 import { state, save, load, adopt, uid, sampleTeams } from "./storage.js";
+import { h, isInt, confirm2, numBox, selectBox, checkBox, field as fieldOf } from "./dom.js";
+import { builderView } from "./builder.js";
+import { NATIONS, CONFEDS, nationalTeams } from "./nations.js";
+import { strengthPanel, settingsPanel, tableRulesPanel, addMatchPanel, qualifiersPanel, roundEditor, futureKoPanel } from "./tools.js";
 import { DEFAULT_OPTS, oddsFor } from "./sim.js";
 import { mulberry32 } from "./rng.js";
 import { drawGroups, byRating } from "./fixtures.js";
@@ -9,24 +13,10 @@ import { tableMatrix, toCSV, toTSV, toXlsx } from "./export.js";
 import {
   PRESETS, DEFAULT_CFG, createTournament, currentStage, stageComplete, stageTables, champion, runSim, advance, undoAdvance,
   simulateFixture, simulateTie, refreshTie, statusText, anyPlayed, involves, nextRng,
-  canEditMyFixtures, myOpponents, setMyOpponents, settleChampion,
+  canEditMyFixtures, myOpponents, setMyOpponents, settleChampion, planOf, removeFixture, flipFixture, forceWinner, clearForced,
 } from "./tournament.js";
 
 /* ---------- small helpers ---------- */
-function h(tag, attrs, ...kids) {
-  const e = document.createElement(tag);
-  for (const k in attrs || {}) {
-    const v = attrs[k];
-    if (v === false || v == null) continue;
-    if (k === "class") e.className = v;
-    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-    else if (k === "value") e.value = v;
-    else if (k === "checked") e.checked = !!v;
-    else e.setAttribute(k, v === true ? "" : v);
-  }
-  for (const c of kids.flat()) if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
-  return e;
-}
 const app = document.getElementById("app");
 const ui = { tab: "teams", tid: null, creating: null, stageIdx: null, sub: "table", filter: "mine", showOnly: "all", msg: "", includeMine: false, draw: null, fx: null, fxOpen: false };
 
@@ -36,7 +26,6 @@ function commit() {
   render();
   window.scrollTo(0, y);
 }
-const isInt = s => /^\d+$/.test(String(s).trim());
 const teamName = (t, id) => (t.roster[id] ? t.roster[id].name : "?");
 const isMine = id => id != null && id === state.myTeamId;
 const getT = () => state.tournaments.find(x => x.id === ui.tid);
@@ -98,6 +87,7 @@ function teamsView() {
       if (added) commit();
     } }, "Add pasted teams")));
   root.append(sec);
+  root.append(nationsPanel());
 
   if (state.teams.length) {
     const rows = state.teams.map(t => {
@@ -113,19 +103,18 @@ function teamsView() {
         } });
       return h("tr", { class: isMine(t.id) ? "mine" : null },
         h("td", null, h("input", { type: "radio", name: "mine", checked: isMine(t.id), "aria-label": "My team: " + t.name, onchange: () => { state.myTeamId = t.id; commit(); } })),
-        h("td", null, inp("name", "t", "wide")), h("td", null, inp("rating", "n", "sc")), h("td", null, inp("country", "t", "mid")), h("td", null, inp("pot", "n", "sc")),
+        h("td", null, inp("name", "t", "wide")), h("td", null, inp("rating", "n", "sc")), h("td", null, inp("flag", "t", "sc")), h("td", null, inp("country", "t", "mid")), h("td", null, inp("confed", "t", "mid")), h("td", null, inp("pot", "n", "sc")),
         h("td", null, h("button", { type: "button", class: "x", "aria-label": "Remove " + t.name, onclick: () => { state.teams = state.teams.filter(x => x !== t); if (state.myTeamId === t.id) state.myTeamId = null; commit(); } }, "✕")));
     });
     const tsec = h("section", null,
       h("h2", null, "Your team"),
       h("p", { class: "hint" }, state.myTeamId ? "Your team is marked. Automatic simulation skips its matches so you can enter those results yourself." : "Pick the circle next to your own team. Automatic simulation will skip its matches."),
       h("div", { class: "scroll" }, h("table", { class: "edit" },
-        h("thead", null, h("tr", null, ["Mine", "Team", "Rating", "Country", "Pot", ""].map(x => h("th", null, x)))), h("tbody", null, rows))));
+        h("thead", null, h("tr", null, ["Mine", "Team", "Rating", "Flag", "Country / code", "Confed.", "Pot", ""].map(x => h("th", null, x)))), h("tbody", null, rows))));
     root.append(tsec);
   }
   return root;
 }
-const confirm2 = msg => window.confirm(msg) !== false;
 
 /* ---------- download / copy helpers ---------- */
 const fileSlug = s => String(s || "table").normalize("NFKD").replace(/[^\w\s.-]/g, "").trim().replace(/\s+/g, "-").toLowerCase() || "table";
@@ -215,6 +204,29 @@ function teamPicker(selected, onChange) {
   return box;
 }
 
+
+/* ---------- national teams ---------- */
+function nationsPanel() {
+  const n = ui.nat || (ui.nat = { confeds: new Set(), top: "" });
+  const sec = h("section", null, h("h2", null, "National teams ", h("span", { class: "chip" }, NATIONS.length + " available")));
+  sec.append(h("p", { class: "hint" }, "Real national teams with flags, confederations and a rough strength rating. The ratings are estimates, so change any of them in the table below. In a format, you can keep teams from the same confederation apart in the draw and give host nations a home edge."));
+  const chk = Object.entries(CONFEDS).map(([k, l]) => h("label", { class: "check inline" }, h("input", { type: "checkbox", checked: n.confeds.has(k), onchange: e => { e.target.checked ? n.confeds.add(k) : n.confeds.delete(k); } }), l));
+  const top = h("input", { type: "text", class: "sc", inputmode: "numeric", placeholder: "all", value: n.top, "aria-label": "Only the strongest N", onchange: e => (n.top = e.target.value.trim()) });
+  const make = () => nationalTeams({ confeds: [...n.confeds], top: isInt(n.top) ? +n.top : 0 }, uid);
+  sec.append(h("div", { class: "chips" }, chk), h("div", { class: "row" }, "Only the strongest", top, "(leave empty for all)"),
+    h("div", { class: "row" },
+      h("button", { type: "button", class: "primary", onclick: () => {
+        const have = new Set(state.teams.map(t => t.name.toLowerCase()));
+        const add = make().filter(t => !have.has(t.name.toLowerCase()));
+        state.teams.push(...add);
+        ui.msg = add.length + " national team" + (add.length === 1 ? "" : "s") + " added.";
+        commit();
+      } }, "Add national teams"),
+      h("button", { type: "button", onclick: () => { if (state.teams.length && !confirm2("Replace your current teams with these national teams?")) return; state.teams = make(); state.myTeamId = null; commit(); } }, "Replace my teams")));
+  if (ui.msg) { sec.append(h("p", { class: "note" }, ui.msg)); ui.msg = ""; }
+  return sec;
+}
+
 /* ---------- tournaments list and maker ---------- */
 function tournamentsView() {
   if (ui.tid && getT()) return tournamentView(getT());
@@ -223,7 +235,7 @@ function tournamentsView() {
   const sec = h("section", null, h("h2", null, "Tournaments"));
   sec.append(h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: () => {
     if (state.teams.length < 2) { ui.msg = "Add at least 2 teams first."; ui.tab = "teams"; render(); return; }
-    ui.creating = { name: "", preset: "swiss", selected: new Set(state.teams.map(t => t.id)), cfg: { ...DEFAULT_CFG.swiss }, error: "" };
+    ui.creating = { name: "", selected: new Set(state.teams.map(t => t.id)), plan: null, cfg: {}, opts: {}, error: "" };
     render();
   } }, "New tournament")));
   if (!state.tournaments.length) sec.append(h("p", { class: "empty" }, "No tournaments yet. Add your teams, then press New tournament."));
@@ -231,7 +243,7 @@ function tournamentsView() {
     const ch = champion(t);
     sec.append(h("div", { class: "card" },
       h("div", { class: "cardhead" }, h("strong", null, t.name), h("span", { class: "chip" + (ch ? " ok" : "") }, ch ? "Finished" : "In progress")),
-      h("p", { class: "hint" }, PRESETS[t.preset].label + " · " + t.teamIds.length + " teams"),
+      h("p", { class: "hint" }, (t.preset === "custom" ? planOf(t).map(d => d.name).join(" → ") : PRESETS[t.preset].label) + " · " + t.teamIds.length + " teams"),
       h("p", null, statusText(t)),
       h("div", { class: "row" },
         h("button", { type: "button", class: "primary", onclick: () => { ui.tid = t.id; ui.stageIdx = null; ui.sub = "table"; ui.msg = ""; ui.filter = state.myTeamId && t.roster[state.myTeamId] ? "mine" : "all"; render(); window.scrollTo(0, 0); } }, "Open"),
@@ -243,101 +255,15 @@ function tournamentsView() {
 }
 
 function makerView() {
-  const c = ui.creating;
-  const root = h("div", { class: "stack" });
-  const sec = h("section", null, h("h2", null, "New tournament"));
-  const info = h("p", { class: "hint info" });
-  const optsBox = h("div");
-  const sel = c.selected;
-  const pasteMode = () => c.mode === "paste" && (c.preset === "swiss" || c.preset === "groups");
-  const updateInfo = () => {
-    if (pasteMode()) { info.textContent = c.preset === "swiss" ? "Each pasted group acts as a pot. Every team plays 2 opponents from each pot (including its own), so " + (2 * (c.pasted ? c.pasted.groups.length : c.cfg.pots)) + " games." : "Each pasted group becomes a group in the tournament."; return; }
-    const n = sel.size, g = c.cfg;
-    let s = n + " teams. ";
-    if (c.preset === "swiss") {
-      const pots = g.pots;
-      s += n % pots || !n ? `${n} doesn't split evenly into ${pots} pots.` : `${pots} pots of ${n / pots}, ${2 * pots} games each, ${(n * 2 * pots) / 2} matches in the league phase.`;
-    } else if (c.preset === "groups") {
-      const size = Math.ceil(n / g.groups);
-      s += `${g.groups} groups of about ${size}. ${g.groups * g.advance + g.extra} teams reach the knockouts.`;
-    } else if (c.preset === "league") s += `${(n * (n - 1)) / (g.double ? 1 : 2)} matches.`;
-    else s += "Top seeds get byes if the number is not a power of 2.";
-    info.textContent = s;
-  };
-  const field = (label, control) => h("div", { class: "field" }, h("label", null, label), control);
-  const numIn = (key, min, max) => h("input", { type: "text", class: "sc", inputmode: "numeric", value: c.cfg[key], onchange: e => { const v = e.target.value.trim(); c.cfg[key] = isInt(v) ? Math.min(max, Math.max(min, +v)) : c.cfg[key]; e.target.value = c.cfg[key]; updateInfo(); } });
-  const chk = (key, label) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: c.cfg[key], onchange: e => { c.cfg[key] = e.target.checked; updateInfo(); } }), label);
-  const sameCountry = label => h("label", { class: "check" }, h("input", { type: "checkbox", checked: !c.cfg.avoidCountry, onchange: e => { c.cfg.avoidCountry = !e.target.checked; } }), label);
-  const legsSel = (key, label) => field(label, h("select", { onchange: e => (c.cfg[key] = +e.target.value) }, [1, 2].map(v => h("option", { value: v, selected: c.cfg[key] === v }, v === 1 ? "Single match" : "Two legs"))));
-  const paintOpts = () => {
-    optsBox.replaceChildren();
-    const g = c.cfg;
-    if (c.preset === "swiss") {
-      optsBox.append(h("div", { class: "row top-align" }, field("Pots", numIn("pots", 2, 8)), field("Direct to round of 16", h("select", { onchange: e => { g.direct = +e.target.value; updateInfo(); } }, [2, 4, 8, 16].map(v => h("option", { value: v, selected: g.direct === v }, v)))),),
-        chk("playoff", "Knockout play-off round (next " + "2 × direct places)"), sameCountry("Allow teams from the same country to meet"), chk("thirdPlace", "Third-place playoff (decides 3rd and 4th in the final rankings)"),
-        h("div", { class: "row top-align" }, legsSel("playoffLegs", "Play-off"), legsSel("koLegs", "Round of 16 to semi-finals"), legsSel("finalLegs", "Final")));
-    } else if (c.preset === "groups") {
-      optsBox.append(h("div", { class: "row top-align" }, field("Groups", numIn("groups", 1, 16)), field("Advance per group", numIn("advance", 1, 8)), field("Best extra teams", numIn("extra", 0, 16))),
-        chk("double", "Home and away in groups"), sameCountry("Allow teams from the same country in the same group"), chk("thirdPlace", "Third-place playoff"),
-        h("div", { class: "row top-align" }, legsSel("koLegs", "Knockout rounds"), legsSel("finalLegs", "Final")));
-    } else if (c.preset === "league") optsBox.append(chk("double", "Home and away (double round robin)"));
-    else optsBox.append(chk("thirdPlace", "Third-place playoff"), h("div", { class: "row top-align" }, field("Seeding", h("select", { onchange: e => (g.seeding = e.target.value) }, [["rating", "By rating"], ["random", "Random draw"]].map(([v, l]) => h("option", { value: v, selected: g.seeding === v }, l)))), legsSel("koLegs", "Rounds"), legsSel("finalLegs", "Final")));
-    updateInfo();
-  };
-  sec.append(
-    h("label", { for: "tname" }, "Name"), h("input", { id: "tname", type: "text", placeholder: "e.g. UCL 2026/27", value: c.name, onchange: e => (c.name = e.target.value) }),
-    h("label", { for: "tpreset", class: "mt" }, "Type"),
-    h("select", { id: "tpreset", onchange: e => { c.preset = e.target.value; c.cfg = { ...DEFAULT_CFG[c.preset] }; c.error = ""; c.pasted = null; paintOpts(); paintTeams(); } }, Object.entries(PRESETS).map(([k, v]) => h("option", { value: k, selected: c.preset === k }, v.label))),
-    optsBox, info);
-  const teamsBox = h("div");
-  const paintTeams = () => {
-    teamsBox.replaceChildren();
-    const canPaste = c.preset === "swiss" || c.preset === "groups";
-    if (!canPaste) c.mode = "auto";
-    if (canPaste) {
-      teamsBox.append(h("label", { for: "tmode", class: "mt" }, "How do you want to set the teams?"),
-        h("select", { id: "tmode", onchange: e => { c.mode = e.target.value; paintTeams(); updateInfo(); } },
-          [["auto", c.preset === "swiss" ? "Pick teams (pots made from ratings)" : "Pick teams (random draw)"], ["paste", c.preset === "swiss" ? "Paste my own pots / groups" : "Paste my own groups"]].map(([v, l]) => h("option", { value: v, selected: (c.mode || "auto") === v }, l))));
-    }
-    if (pasteMode()) {
-      teamsBox.append(h("p", { class: "hint" }, c.preset === "swiss"
-        ? "Paste each group of teams, separated by a blank line (for example 4 groups of 9). Teams are matched by name to your saved teams and keep their ratings and countries. A single list is cut into equal pots."
-        : "Paste each group, separated by a blank line. You can start a group with a title line such as Group A."));
-      const pb = pasteBox(c, "paste", () => (c.preset === "swiss" ? c.cfg.pots : c.cfg.groups), r => { c.pasted = r; updateInfo(); });
-      teamsBox.append(pb.node);
-    } else teamsBox.append(h("h3", null, "Teams"), teamPicker(sel, updateInfo));
-  };
-  sec.append(teamsBox);
-  const err = h("p", { class: "err" }, c.error);
-  sec.append(err, h("div", { class: "row" },
-    h("button", { type: "button", class: "primary", onclick: () => {
-      try {
-        let teamIds = [...sel], cfg = { ...c.cfg };
-        if (pasteMode()) {
-          if (!(c.paste || "").trim()) throw new Error("Paste your groups first.");
-          const r = parseGroups(c.paste, state.teams, { splitInto: c.preset === "swiss" ? c.cfg.pots : 0 });
-          if (problems(r)) throw new Error("Fix the highlighted names first (missing, unclear or listed twice).");
-          const gs = r.groups.filter(g => g.ids.length);
-          if (!gs.length) throw new Error("No teams found in what you pasted.");
-          teamIds = gs.flatMap(g => g.ids);
-          const names = gs.map((g, i) => g.name || (c.preset === "swiss" ? "Pot " + (i + 1) : "Group " + String.fromCharCode(65 + i)));
-          if (c.preset === "swiss") { cfg.customPots = gs.map(g => g.ids); cfg.potNames = names; }
-          else {
-            cfg.drawnGroups = gs.map(g => g.ids); cfg.groupNames = names; cfg.groups = gs.length;
-            cfg.advance = Math.min(cfg.advance, Math.min(...gs.map(g => g.ids.length)));
-          }
-        }
-        const t = createTournament({ id: uid(), name: (c.name || "").trim() || PRESETS[c.preset].label.split(" (")[0], preset: c.preset, teamIds, cfg, roster: Object.fromEntries(state.teams.map(x => [x.id, x])) });
-        state.tournaments.push(t);
-        ui.creating = null; ui.tid = t.id; ui.stageIdx = null; ui.sub = "table"; ui.filter = state.myTeamId && t.roster[state.myTeamId] ? "mine" : "all"; ui.msg = "";
-        commit(); window.scrollTo(0, 0);
-      } catch (e) { c.error = e.message; err.textContent = e.message; }
-    } }, "Create tournament"),
-    h("button", { type: "button", onclick: () => { ui.creating = null; render(); } }, "Cancel")));
-  paintOpts();
-  paintTeams();
-  root.append(sec);
-  return root;
+  return builderView(ui.creating, {
+    teamPicker, pasteBox, rerender,
+    cancel: () => { ui.creating = null; render(); },
+    created: t => {
+      state.tournaments.push(t);
+      ui.creating = null; ui.tid = t.id; ui.stageIdx = null; ui.sub = "table"; ui.filter = state.myTeamId && t.roster[state.myTeamId] ? "mine" : "all"; ui.msg = "";
+      commit(); window.scrollTo(0, 0);
+    },
+  });
 }
 
 /* ---------- edit my own league-phase fixtures ---------- */
@@ -391,7 +317,7 @@ function tournamentView(t) {
   const root = h("div", { class: "stack" });
   const ch = champion(t);
   const head = h("section", null,
-    h("div", { class: "row between" }, h("button", { type: "button", onclick: () => { ui.tid = null; render(); } }, "← All tournaments"), h("span", { class: "chip" }, PRESETS[t.preset].label.split(" (")[0])),
+    h("div", { class: "row between" }, h("button", { type: "button", onclick: () => { ui.tid = null; render(); } }, "← All tournaments"), h("span", { class: "chip" }, t.preset === "custom" ? "Custom format" : PRESETS[t.preset].label.split(" (")[0])),
     h("h2", { class: "big" }, t.name));
   if (ch) head.append(h("div", { class: "champ" }, "🏆 Champion: ", h("strong", null, teamName(t, ch))));
   if (!ch) head.append(h("p", { class: "hint" }, statusText(t)));
@@ -399,9 +325,10 @@ function tournamentView(t) {
 
   const mine = state.myTeamId && t.roster[state.myTeamId] ? state.myTeamId : null;
   const doSim = untilEnd => {
-    const res = runSim(t, { opt: state.opts, myId: mine, includeMine: ui.includeMine, untilEnd });
+    const res = runSim(t, { opt: state.opts, myId: mine, includeMine: ui.includeMine, untilEnd, pause: ui.pause });
     const parts = [`Simulated ${res.simulated} match${res.simulated === 1 ? "" : "es"}.`];
-    if (champion(t)) parts.push("The tournament is finished.");
+    if (res.paused) parts.push("This stage is finished. Check or change the teams going through below, then create the next stage.");
+    else if (champion(t)) parts.push("The tournament is finished.");
     else if (res.blocked && mine) parts.push(`Waiting for results involving ${teamName(t, mine)}. Enter them below or press Sim on each one, then simulate again.`);
     ui.msg = parts.join(" ");
     ui.stageIdx = null;
@@ -414,17 +341,22 @@ function tournamentView(t) {
   head.append(controls);
   head.append(h("label", { class: "check" }, h("input", { type: "checkbox", checked: ui.includeMine, onchange: e => (ui.includeMine = e.target.checked) }),
     mine ? "Also simulate " + teamName(t, mine) + "'s matches" : "Also simulate my team's matches"));
+  head.append(h("label", { class: "check" }, h("input", { type: "checkbox", checked: ui.pause, onchange: e => (ui.pause = e.target.checked) }), "Pause when a stage ends, so I can change who goes through"));
   if (!mine) head.append(h("p", { class: "hint" }, "No team of yours is in this tournament, so every match is simulated."));
   const tools = h("div", { class: "row" });
   if (!anyPlayed(t) && !t.cfg.drawnGroups) tools.append(h("button", { type: "button", onclick: () => {
-    const n = createTournament({ id: t.id, name: t.name, preset: t.preset, teamIds: t.teamIds, cfg: t.cfg, roster: t.roster, seed: Math.floor(Math.random() * 1e9) });
+    const n = createTournament({ id: t.id, name: t.name, preset: t.preset, teamIds: t.teamIds, cfg: t.preset === "custom" ? { ...t.cfg, plan: t.plan } : t.cfg, roster: t.roster, opts: t.opts, seed: Math.floor(Math.random() * 1e9) });
     state.tournaments[state.tournaments.indexOf(t)] = n; ui.fx = null; ui.msg = "Drawn again."; commit();
   } }, "Redraw fixtures"));
   tools.append(h("button", { type: "button", onclick: () => { ui.msg = ""; render(); } }, "Refresh"));
   head.append(tools);
   root.append(head);
   { const fin = finalRankingsView(t); if (fin) root.append(fin); }
-  if (t.preset === "swiss" && t.stages.length === 1) root.append(h("section", null, fixtureEditor(t, commit)));
+  if (t.stages[0].kind === "swiss" && t.stages.length === 1) root.append(h("section", null, fixtureEditor(t, commit)));
+  const toolApi = { commit, save, rerender, opts: state.opts };
+  root.append(h("section", null, h("h2", null, "Customise this tournament"),
+    h("p", { class: "hint" }, "Everything here can be changed while you play: teams' strength, venues, table rules, who goes through, knockout pairings and rules."),
+    strengthPanel(t, toolApi), settingsPanel(t, toolApi), futureKoPanel(t, toolApi)));
 
   const last = t.stages.length - 1;
   const idx = ui.stageIdx == null || ui.stageIdx > last ? last : ui.stageIdx;
@@ -445,10 +377,19 @@ function tournamentView(t) {
     return true;
   };
   root.append(st.type === "league" ? leagueStage(t, st, guardFor(null)) : koStage(t, st, guardFor));
+  {
+    const toolApi2 = { commit, save, rerender, opts: state.opts };
+    const parts = st.type === "league"
+      ? [tableRulesPanel(t, st, toolApi2), addMatchPanel(t, st, toolApi2), editable ? qualifiersPanel(t, idx, toolApi2) : null]
+      : [editable ? roundEditor(t, st, st.rounds.length - 1, toolApi2) : null];
+    const real = parts.filter(Boolean);
+    if (real.length) root.append(h("section", null, h("h2", null, st.type === "league" ? "Customise " + st.name : "Customise the current round"), real));
+  }
 
-  if (editable && st.type === "league" && stageComplete(st) && t.preset !== "league") {
-    root.append(h("section", null, h("p", null, "All matches are done. Create the knockout stage from the final table."),
-      h("button", { type: "button", class: "primary", onclick: () => { advance(t); ui.stageIdx = null; ui.msg = "Knockout stage created."; commit(); window.scrollTo(0, 0); } }, "Create knockout stage")));
+  if (editable && st.type === "league" && stageComplete(st) && planOf(t)[idx + 1]) {
+    const nx = planOf(t)[idx + 1];
+    root.append(h("section", null, h("p", null, "All matches are done. Create " + nx.name + " from the final table" + (st.qualOverride ? " and your own list of qualifiers." : ".")),
+      h("button", { type: "button", class: "primary", onclick: () => { try { advance(t); ui.stageIdx = null; ui.msg = nx.name + " created."; commit(); window.scrollTo(0, 0); } catch (e) { ui.msg = e.message; render(); } } }, "Create " + nx.name)));
   }
   if (editable && st.type === "ko" && !st.champion) {
     const round = st.rounds[st.rounds.length - 1];
@@ -459,7 +400,8 @@ function tournamentView(t) {
 }
 
 function nameCell(t, id, extra) {
-  return h("span", { class: isMine(id) ? "tn mine" : "tn" }, teamName(t, id), extra);
+  const r = t.roster[id];
+  return h("span", { class: isMine(id) ? "tn mine" : "tn" }, r && r.flag ? r.flag + " " : "", teamName(t, id), extra);
 }
 
 /** "Export points table": Copy for Sheets, CSV and Excel. Used by the league tables and the final rankings. */
@@ -509,16 +451,18 @@ function leagueStage(t, st, guard) {
       const cols = ["#", "Team", "P", "W", "D", "L", "GF", "GA", "GD", "Pts"];
       const body = tb.rows.map(r => {
         let z = "";
-        if (st.kind === "swiss") z = r.pos <= st.zones.direct ? "z1" : r.pos <= st.zones.playoffEnd ? "z2" : "z3";
-        else if (st.kind === "groups") z = r.pos <= st.zones.advance ? "z1" : st.zones.extra && r.pos === st.zones.advance + 1 ? "z2" : "";
+        if (st.kind === "swiss") z = st.zones.none ? "" : r.pos <= st.zones.direct ? "z1" : r.pos <= st.zones.playoffEnd ? "z2" : "z3";
+        else if (st.kind === "groups") z = r.pos <= st.zones.advance ? "z1" : (st.zones.extras || []).some(e => e.pos === r.pos) ? "z2" : "";
+        else if (st.zones.take) z = r.pos <= st.zones.take ? "z1" : "";
         return h("tr", { class: z + (isMine(r.id) ? " mine" : "") },
           h("td", null, r.pos), h("td", { class: "tl" }, teamName(t, r.id)), h("td", null, r.p), h("td", null, r.w), h("td", null, r.d), h("td", null, r.l), h("td", { class: "opt" }, r.gf), h("td", { class: "opt" }, r.ga), h("td", null, (r.gd > 0 ? "+" : "") + r.gd), h("td", { class: "pts" }, r.pts));
       });
       sec.append(h("div", { class: "scroll" }, h("table", { class: "league" }, h("thead", null, h("tr", null, cols.map((c, i) => h("th", { class: (i === 1 ? "tl " : "") + (c === "GF" || c === "GA" ? "opt" : "") }, c)))), h("tbody", null, body))));
     });
     const legend = st.kind === "swiss"
-      ? [["z1", `1–${st.zones.direct}: straight to the round of 16`], st.zones.playoffEnd > st.zones.direct ? ["z2", `${st.zones.direct + 1}–${st.zones.playoffEnd}: knockout play-offs`] : null, ["z3", "Eliminated"]]
-      : st.kind === "groups" ? [["z1", `Top ${st.zones.advance} advance`], st.zones.extra ? ["z2", `Best ${st.zones.extra} of the next place also advance`] : null] : [];
+      ? (st.zones.none ? [] : [["z1", `1–${st.zones.direct}: go through${planOf(t)[t.stages.indexOf(st) + 1] && planOf(t)[t.stages.indexOf(st) + 1].entry === "ucl" ? " straight to the knockout rounds" : ""}`], st.zones.playoffEnd > st.zones.direct ? ["z2", `${st.zones.direct + 1}–${st.zones.playoffEnd}: knockout play-offs`] : null, ["z3", "Eliminated"]])
+      : st.kind === "groups" ? [st.zones.advance ? ["z1", `Top ${st.zones.advance} advance`] : null, ...(st.zones.extras || []).map(e => ["z2", `Best ${e.count} of the teams finishing ${e.pos}${e.pos === 3 ? "rd" : "th"} also advance`])]
+      : st.zones.take ? [["z1", `Top ${st.zones.take} go through`]] : [];
     sec.append(h("div", { class: "legend" }, legend.filter(Boolean).map(([z, l]) => h("span", { class: "lg " + z }, l))));
     {
       const tables = stageTables(st);
@@ -561,11 +505,14 @@ function leagueStage(t, st, guard) {
         onSet: (a, b) => { if (!guard()) return render(); f.hg = a; f.ag = b; f.played = true; commit(); },
         onClear: () => { if (!guard()) return render(); f.hg = null; f.ag = null; f.played = false; commit(); } }),
       h("span", { class: "fa" }, nameCell(t, f.away)),
-      h("button", { type: "button", class: "mini", "aria-label": f.played ? "Clear result" : "Simulate this match", onclick: () => {
-        if (!guard()) return;
-        if (f.played) { f.hg = null; f.ag = null; f.played = false; } else simulateFixture(t, f, state.opts, nextRng(t));
-        commit();
-      } }, f.played ? "Clear" : "Sim")));
+      h("span", { class: "fxb" },
+        h("button", { type: "button", class: "mini", "aria-label": f.played ? "Clear result" : "Simulate this match", onclick: () => {
+          if (!guard()) return;
+          if (f.played) { f.hg = null; f.ag = null; f.played = false; } else simulateFixture(t, f, state.opts, nextRng(t));
+          commit();
+        } }, f.played ? "Clear" : "Sim"),
+        h("button", { type: "button", class: "mini", "aria-label": "Swap home and away", title: "Swap home and away", onclick: () => { if (!guard()) return; flipFixture(f); commit(); } }, "⇄"),
+        h("button", { type: "button", class: "mini", "aria-label": "Remove this match", title: "Remove this match", onclick: () => { if (!guard()) return; removeFixture(st, f.id); commit(); } }, "✕"))));
   });
   sec.append(rows);
   root.append(sec);
@@ -605,6 +552,9 @@ function tieCard(t, tie, guard, rank) {
   card.append(h("div", { class: "row" },
     h("button", { type: "button", class: "mini", onclick: () => { if (!guard()) return; simulateTie(t, tie, state.opts, nextRng(t)); commitTie(); } }, tie.legs.some(legPlayed) && !tie.winner ? "Sim the rest" : "Sim"),
     tie.legs.some(legPlayed) ? h("button", { type: "button", class: "mini", onclick: () => { if (!guard()) return; tie.legs.forEach(l => { l.hg = null; l.ag = null; }); tie.et = null; tie.pens = null; tie.winner = null; commitTie(); } }, "Clear") : null));
+  const pick = h("select", { class: "mv", "aria-label": "Set the winner by hand", onchange: e => { const v = e.target.value; if (!v || !guard()) return render(); if (v === "-") clearForced(tie); else forceWinner(tie, v); commitTie(); } },
+    h("option", { value: "" }, tie.forced ? "Winner set by hand" : "Set winner by hand…"), h("option", { value: tie.a }, teamName(t, tie.a)), h("option", { value: tie.b }, teamName(t, tie.b)), tie.forced ? h("option", { value: "-" }, "Remove manual winner") : null);
+  card.append(h("div", { class: "row" }, pick));
   return card;
 }
 

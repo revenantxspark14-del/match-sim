@@ -1,7 +1,7 @@
 import { DEFAULT_OPTS } from "./sim.js";
 
 const KEY = "fixture-sim.v1";
-export const state = { version: 1, teams: [], myTeamId: null, opts: { ...DEFAULT_OPTS }, tournaments: [] };
+export const state = { version: 1, teams: [], myTeamId: null, opts: { ...DEFAULT_OPTS }, tournaments: [], formats: [] };
 
 export const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
 
@@ -17,6 +17,7 @@ export function adopt(obj) {
   state.myTeamId = obj.myTeamId || null;
   state.opts = { ...DEFAULT_OPTS, ...(obj.opts || {}) };
   state.tournaments = obj.tournaments;
+  state.formats = Array.isArray(obj.formats) ? obj.formats : [];
 }
 export function save() {
   try { localStorage.setItem(KEY, JSON.stringify(state)); return true; } catch (e) { return false; }
