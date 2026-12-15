@@ -1,0 +1,6 @@
+node_modules/
+.DS_Store
+*.keystore
+*.jks
+android.keystore
+!android/app/debug.keystore
