@@ -9,7 +9,7 @@ import { drawGroups, byRating } from "./fixtures.js";
 import { legPlayed, roundDone } from "./bracket.js";
 import { finalRankings } from "./rankings.js";
 import { parseGroups, problems } from "./customgroups.js";
-import { tableMatrix, toCSV, toTSV, toXlsx } from "./export.js";
+import { tableMatrix, toCSV, toTSV, toXlsx, myFixtureRows, fixturesTSV, fixturesHTML } from "./export.js";
 import {
   PRESETS, DEFAULT_CFG, createTournament, currentStage, stageComplete, stageTables, champion, runSim, advance, undoAdvance,
   simulateFixture, simulateTie, refreshTie, statusText, anyPlayed, involves, nextRng,
@@ -18,7 +18,7 @@ import {
 
 /* ---------- small helpers ---------- */
 const app = document.getElementById("app");
-const ui = { tab: "teams", tid: null, creating: null, stageIdx: null, sub: "table", filter: "mine", showOnly: "all", msg: "", includeMine: false, draw: null, fx: null, fxOpen: false };
+const ui = { tab: "teams", tid: null, creating: null, stageIdx: null, sub: "table", filter: "mine", showOnly: "all", msg: "", includeMine: false, draw: null, fx: null, fxOpen: false, fxHeader: false };
 
 function commit() {
   save();
@@ -147,6 +147,37 @@ async function copyText(text) {
     ta.remove();
     return ok;
   }
+}
+
+/** Copies a table so it pastes with real merged cells in Google Sheets (html), with plain tab separated text as a fallback. */
+async function copyRich(html, text) {
+  try {
+    if (navigator.clipboard && window.ClipboardItem) {
+      await navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([html], { type: "text/html" }), "text/plain": new Blob([text], { type: "text/plain" }) })]);
+      return true;
+    }
+  } catch { /* fall through */ }
+  let ok = false;
+  const onCopy = e => { e.clipboardData.setData("text/html", html); e.clipboardData.setData("text/plain", text); e.preventDefault(); ok = true; };
+  document.addEventListener("copy", onCopy);
+  try { document.execCommand("copy"); } catch { /* ignore */ }
+  document.removeEventListener("copy", onCopy);
+  return ok || copyText(text);
+}
+
+/** "Export my fixtures": your team's matches as GP | Opponent | Results, ready to paste into Google Sheets. */
+function myFixturesExport(t, me) {
+  const rows = myFixtureRows(t, me);
+  const say = h("span", { class: "hint" });
+  return h("section", null, h("h2", null, "Export my fixtures"),
+    h("p", { class: "hint" }, `${teamName(t, me)}'s ${rows.length} match${rows.length === 1 ? "" : "es"} so far (all stages). Columns: GP, Opponent (2 merged cells), Results (3 merged cells), with your score first.`),
+    h("div", { class: "row" },
+      h("button", { type: "button", disabled: rows.length ? null : "", onclick: async () => {
+        const cur = myFixtureRows(t, me);
+        say.textContent = (await copyRich(fixturesHTML(cur, ui.fxHeader), fixturesTSV(cur, ui.fxHeader))) ? "Copied. Paste into Google Sheets." : "Copy was blocked by the browser.";
+      } }, "Copy for Sheets"),
+      h("label", { class: "check" }, h("input", { type: "checkbox", checked: ui.fxHeader, onchange: e => (ui.fxHeader = e.target.checked) }), "Include header row")),
+    say);
 }
 
 /** Paste box for custom groups or pots. Returns { node, parse() }. parse() gives the parsed result for the current text. */
@@ -352,6 +383,7 @@ function tournamentView(t) {
   head.append(tools);
   root.append(head);
   { const fin = finalRankingsView(t); if (fin) root.append(fin); }
+  { const me0 = state.myTeamId && t.roster[state.myTeamId] ? state.myTeamId : null; if (me0) root.append(myFixturesExport(t, me0)); }
   if (t.stages[0].kind === "swiss" && t.stages.length === 1) root.append(h("section", null, fixtureEditor(t, commit)));
   const toolApi = { commit, save, rerender, opts: state.opts };
   root.append(h("section", null, h("h2", null, "Customise this tournament"),

@@ -65,3 +65,5 @@ Old saved tournaments keep working. `npm test` now also covers the new engine (5
 
 ## Android APK
 See `docs/APK.md`. `.github/workflows/apk.yml` builds `FixtureSim.apk` on GitHub and posts it under Releases.
+
+- **Export my fixtures.** In a tournament, the **Export my fixtures** section (shown when your team is marked on the Teams tab) has a **Copy for Sheets** button. It copies only your team's matches from every stage as `GP | Opponent | Results`, with Opponent over 2 merged cells and Results over 3 merged cells. Results are written with your score first (`2-1`), and left blank until played. Tick *Include header row* if you want the GP / Opponent / Results header too.

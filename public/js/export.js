@@ -35,6 +35,67 @@ export function toTSV(sections) {
   return out.join("\n");
 }
 
+/* ---------- my team's fixtures: GP | Opponent (2 merged cells) | Results (3 merged cells) ---------- */
+
+/**
+ * Every match of one team across all stages of a tournament, in order.
+ * Returns [{ gp, opp, result }]. result is "" until played, always from that team's side ("2-1" = it scored 2).
+ * Two-legged ties give one row per leg. Penalties are added to the last leg of a tie, e.g. "1-1 (4-3 pens)".
+ */
+export function myFixtureRows(t, me) {
+  const name = id => (t.roster[id] && t.roster[id].name) || "?";
+  const score = (g, a, home) => (g == null || a == null ? "" : home ? g + "-" + a : a + "-" + g);
+  const out = [];
+  for (const st of t.stages || []) {
+    if (st.type === "league") {
+      for (const f of st.fixtures || []) {
+        if (f.home !== me && f.away !== me) continue;
+        const home = f.home === me;
+        out.push({ opp: name(home ? f.away : f.home), result: f.played ? score(f.hg, f.ag, home) : "" });
+      }
+    } else {
+      for (const round of st.rounds || []) {
+        const ties = [...(round.entries || []).filter(e => e.kind !== "bye"), ...(round.third ? [round.third] : [])];
+        for (const tie of ties) {
+          if (tie.a !== me && tie.b !== me) continue;
+          tie.legs.forEach((l, i) => {
+            const home = l.home === me;
+            let result = score(l.hg, l.ag, home);
+            if (result && i === tie.legs.length - 1 && tie.pens) {
+              const mine = tie.a === me ? tie.pens.a : tie.pens.b, theirs = tie.a === me ? tie.pens.b : tie.pens.a;
+              result += ` (${mine}-${theirs} pens)`;
+            }
+            out.push({ opp: name(home ? l.away : l.home), result });
+          });
+        }
+      }
+    }
+  }
+  return out.map((r, i) => ({ gp: i + 1, ...r }));
+}
+
+/** Plain text version: GP, Opponent, (blank for the merged cell), Results, (2 blanks). Columns line up with the merged layout. */
+export function fixturesTSV(rows, withHeader = false) {
+  const clean = v => String(v).replace(/[\t\r\n]+/g, " ");
+  const all = [...(withHeader ? [{ gp: "GP", opp: "Opponent", result: "Results" }] : []), ...rows];
+  return all.map(r => [r.gp, clean(r.opp), "", clean(r.result), "", ""].join("\t")).join("\n");
+}
+
+/**
+ * HTML table for pasting into Google Sheets. colspan makes Sheets merge the cells (Opponent over 2, Results over 3),
+ * and data-sheets-value marks the result as text so "2-1" is not turned into a date.
+ */
+export function fixturesHTML(rows, withHeader = false) {
+  const text = v => `data-sheets-value="${xml(JSON.stringify({ 1: 2, 2: String(v) }))}"`;
+  const num = v => `data-sheets-value="${xml(JSON.stringify({ 1: 3, 3: v }))}"`;
+  const tr = (gp, opp, res, head) => {
+    const st = ' style="text-align:center' + (head ? ";font-weight:bold" : "") + '"';
+    return `<tr><td${st} ${typeof gp === "number" ? num(gp) : text(gp)}>${xml(gp)}</td><td colspan="2"${st} ${text(opp)}>${xml(opp)}</td><td colspan="3"${st} ${text(res)}>${xml(res)}</td></tr>`;
+  };
+  const body = [...(withHeader ? [tr("GP", "Opponent", "Results", true)] : []), ...rows.map(r => tr(r.gp, r.opp, r.result, false))];
+  return `<google-sheets-html-origin><table xmlns="http://www.w3.org/1999/xhtml" cellspacing="0" cellpadding="0" dir="ltr" border="1"><tbody>${body.join("")}</tbody></table>`;
+}
+
 /* ---------- .xlsx (a zip of XML files, written without compression) ---------- */
 
 const enc = new TextEncoder();

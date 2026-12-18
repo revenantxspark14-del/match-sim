@@ -206,3 +206,30 @@ test("editing is refused once a match has been played", () => {
   assert.equal(canEditMyFixtures(t, "t1"), false);
   assert.throws(() => setMyOpponents(t, "t1", myOpponents(t, "t1")), /before any match/);
 });
+
+import { myFixtureRows, fixturesTSV, fixturesHTML } from "../public/js/export.js";
+
+test("my fixtures export: only my team, my score first, GP numbered, merged-cell html", () => {
+  const roster = { a: { name: "Alpha" }, b: { name: "Beta" }, c: { name: "Gamma" }, d: { name: "Delta" } };
+  const t = { roster, stages: [
+    { type: "league", fixtures: [
+      { home: "a", away: "b", hg: 2, ag: 1, played: true },
+      { home: "c", away: "d", hg: 5, ag: 5, played: true },
+      { home: "c", away: "a", hg: 3, ag: 0, played: true },
+      { home: "a", away: "d", hg: null, ag: null, played: false },
+    ] },
+    { type: "ko", rounds: [{ entries: [
+      { kind: "bye", team: "b" },
+      { a: "a", b: "c", legs: [{ home: "a", away: "c", hg: 1, ag: 1 }, { home: "c", away: "a", hg: 1, ag: 1 }], pens: { a: 4, b: 3 } },
+    ] }] },
+  ] };
+  const rows = myFixtureRows(t, "a");
+  assert.deepEqual(rows.map(r => [r.gp, r.opp, r.result]), [
+    [1, "Beta", "2-1"], [2, "Gamma", "0-3"], [3, "Delta", ""], [4, "Gamma", "1-1"], [5, "Gamma", "1-1 (4-3 pens)"],
+  ]);
+  assert.equal(fixturesTSV(rows).split("\n")[0], "1\tBeta\t\t2-1\t\t");
+  assert.ok(fixturesTSV(rows, true).startsWith("GP\tOpponent\t\tResults"));
+  const html = fixturesHTML(rows);
+  assert.ok(html.includes('colspan="2"') && html.includes('colspan="3"'));
+  assert.ok(html.includes("&quot;2&quot;:&quot;2-1&quot;"), "result is marked as text so Sheets keeps 2-1 and not a date");
+});
