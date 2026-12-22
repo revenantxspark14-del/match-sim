@@ -1,6 +1,7 @@
 import { state, save, load, adopt, uid, sampleTeams } from "./storage.js";
 import { h, isInt, confirm2, numBox, selectBox, checkBox, field as fieldOf } from "./dom.js";
 import { builderView } from "./builder.js";
+import { matchSimView } from "./matchsimview.js";
 import { NATIONS, CONFEDS, nationalTeams } from "./nations.js";
 import { strengthPanel, settingsPanel, tableRulesPanel, addMatchPanel, qualifiersPanel, roundEditor, futureKoPanel } from "./tools.js";
 import { DEFAULT_OPTS, oddsFor } from "./sim.js";
@@ -49,7 +50,7 @@ function scoreBoxes(a, b, { onSet, onClear, disabled }) {
 /* ---------- shell ---------- */
 function render() {
   app.replaceChildren();
-  const tabs = [["teams", "Teams"], ["tournaments", "Tournaments"], ["draw", "Draw tool"], ["settings", "Settings"]];
+  const tabs = [["teams", "Teams"], ["tournaments", "Tournaments"], ["draw", "Draw tool"], ["sim", "Match simulator"], ["settings", "Settings"]];
   app.append(
     h("header", { class: "top" },
       h("h1", null, "Fixture simulator"),
@@ -57,7 +58,7 @@ function render() {
         h("button", { type: "button", class: "tab" + (ui.tab === k ? " on" : ""), onclick: () => { ui.tab = k; if (k !== "tournaments") ui.creating = null; render(); window.scrollTo(0, 0); } }, label)))
     )
   );
-  const view = { teams: teamsView, tournaments: tournamentsView, draw: drawView, settings: settingsView }[ui.tab]();
+  const view = { teams: teamsView, tournaments: tournamentsView, draw: drawView, sim: () => matchSimView(render), settings: settingsView }[ui.tab]();
   app.append(view);
 }
 
