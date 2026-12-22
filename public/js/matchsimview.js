@@ -5,7 +5,7 @@ import { fixturesHTML, fixturesTSV } from "./export.js";
 import { parseOpponents, simulate, totals } from "./matchsim.js";
 
 const KEY = "fixture-sim-matchsim";
-const LABELS = { n: "Total matches", gf: "Total goals scored", ga: "Total goals conceded", w: "Wins", d: "Draws", l: "Losses" };
+const LABELS = { n: "Total matches", gf: "Total goals scored", ga: "Total goals conceded", w: "Wins", d: "Draws", l: "Losses", cs: "Clean sheets" };
 let m = { form: { n: "38", gf: "95", ga: "30", w: "28", d: "6", l: "4", opps: "" }, rows: [], target: null, edited: false };
 try { m = JSON.parse(localStorage.getItem(KEY)) || m; } catch (e) {}
 
@@ -29,29 +29,31 @@ export function matchSimView(render) {
   const showCount = () => (count.textContent = `Total opponents: ${parseOpponents(m.form.opps).length}`);
   showCount();
   const keep = k => e => { m.form[k] = e.target.value; showCount(); try { localStorage.setItem(KEY, JSON.stringify(m)); } catch (x) {} };
-  const boxes = keys => h("div", { class: "row top-align" }, keys.map(k => field(LABELS[k], h("input", { type: "text", inputmode: "numeric", value: m.form[k], oninput: keep(k) }))));
+  const boxes = keys => h("div", { class: "row top-align" }, keys.map(k => field(LABELS[k], h("input", { type: "text", inputmode: "numeric", value: m.form[k] ?? "", placeholder: k === "cs" ? "Any" : "", oninput: keep(k) }))));
   const errors = h("div", { role: "alert" });
   const run = () => {
     if (m.edited && !confirm2("Replace your edited fixtures with a new simulation?")) return;
     const x = {};
     for (const k in LABELS) x[k] = isInt(m.form[k]) ? +m.form[k] : NaN;
+    if (!String(m.form.cs ?? "").trim()) x.cs = null;
     const res = simulate(x, parseOpponents(m.form.opps, state.teams), mulberry32(Date.now()));
     if (res.errors.length) return errors.replaceChildren(...res.errors.map(t => h("p", { style: "color:var(--bad)" }, t)));
     m.rows = res.rows; m.target = x; m.edited = false; commit();
   };
   const root = h("div", { class: "stack" }, h("section", null, h("h2", null, "Match simulator"),
-    boxes(["n", "gf", "ga"]), boxes(["w", "d", "l"]),
+    boxes(["n", "gf", "ga"]), boxes(["w", "d", "l"]), boxes(["cs"]),
     field("Opponents, one per line: name, rating (1–100)", h("textarea", { rows: 8, placeholder: "Arsenal, 88\nLiverpool, 90", oninput: keep("opps") }, m.form.opps), "No rating means your saved team's rating, or 60."),
     count, errors,
     h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: run }, m.rows.length ? "Regenerate" : "Simulate"))));
   if (!m.rows.length) return root;
 
   const now = totals(m.rows), want = m.target;
-  const off = Object.keys(LABELS).filter(k => now[k] !== want[k]);
+  const off = Object.keys(LABELS).filter(k => want[k] != null && now[k] !== want[k]);
   const status = h("div", { role: "status", style: `padding:10px;border-radius:8px;background:var(${off.length ? "--warn-bg" : "--ok-bg"})` },
     off.length ? "Targets not met." : "All targets met.",
     Object.keys(LABELS).slice(1).map(k => {
       const left = want[k] - now[k];
+      if (want[k] == null) return h("div", null, `${LABELS[k]}: ${now[k]}`);
       return h("div", null, `${LABELS[k]}: ${now[k]} of ${want[k]}` + (left ? ` (${Math.abs(left)} ${left > 0 ? "remaining" : "too many"})` : ""));
     }));
   const change = fn => { fn(); m.edited = true; commit(); };

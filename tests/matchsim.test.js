@@ -10,11 +10,24 @@ test("targets are exact", () => {
       const x = { n: 38, gf, ga, w, d, l };
       const res = simulate(x, opps, mulberry32(s));
       assert.deepEqual(res.errors, []);
-      assert.deepEqual(totals(res.rows), x);
+      const { cs, ...t } = totals(res.rows);
+      assert.deepEqual(t, x);
       assert.equal(new Set(res.rows.map(r => r.opp)).size, 19);
     }
   }
 });
 test("impossible inputs are refused", () => {
   assert.ok(simulate({ n: 38, gf: 10, ga: 5, w: 35, d: 2, l: 1 }, opps, mulberry32(1)).errors.length);
+});
+
+test("clean sheets are exact", () => {
+  for (const [gf, ga, w, d, l, cs] of [[95, 30, 28, 6, 4, 18], [95, 30, 28, 6, 4, 8], [38, 0, 38, 0, 0, 38], [76, 38, 38, 0, 0, 0], [10, 30, 0, 20, 18, 12]]) {
+    for (let s = 1; s <= 20; s++) {
+      const x = { n: 38, gf, ga, w, d, l, cs };
+      const res = simulate(x, opps, mulberry32(s));
+      assert.deepEqual(res.errors, []);
+      assert.deepEqual(totals(res.rows), x);
+    }
+  }
+  assert.ok(simulate({ n: 38, gf: 95, ga: 2, w: 28, d: 6, l: 4, cs: 0 }, opps, mulberry32(1)).errors.length);
 });
