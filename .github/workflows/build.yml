@@ -1,0 +1,66 @@
+name: Unzip, test, deploy, build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract project (skipped when there is no zip)
+        run: |
+          [ -f fixture-sim.zip ] || exit 0
+          unzip -o fixture-sim.zip -x "*/.github/*" ".github/*" || [ $? -eq 11 ]
+          rm -f fixture-sim.zip
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -m "Unzip Fixture Sim" || echo "No changes to commit"
+          git push
+  test:
+    needs: unzip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.ref }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm test
+  site:
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.ref }}" }
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: public }
+      - id: deploy
+        uses: actions/deploy-pages@v4
+  apk:
+    needs: site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.ref }}" }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.7" }
+      - run: mkdir -p android/app/src/main/assets && cp -r public/. android/app/src/main/assets/
+      - run: gradle -p android assembleDebug --no-daemon
+      - run: cp android/app/build/outputs/apk/debug/app-debug.apk FixtureSim.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: FixtureSim, path: FixtureSim.apk }
+      - name: Post to Releases
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Fixture Sim APK (latest)" --notes "Latest build"
+          gh release upload latest FixtureSim.apk --clobber
