@@ -16,6 +16,7 @@ import {
   simulateFixture, simulateTie, refreshTie, statusText, anyPlayed, involves, nextRng,
   canEditMyFixtures, myOpponents, setMyOpponents, settleChampion, planOf, removeFixture, flipFixture, forceWinner, clearForced,
 } from "./tournament.js";
+import { openQuickImport } from "./quickimportview.js";
 
 /* ---------- small helpers ---------- */
 const app = document.getElementById("app");
@@ -371,6 +372,14 @@ function tournamentView(t) {
     h("button", { type: "button", onclick: () => doSim(false) }, "Simulate this round"),
     h("button", { type: "button", onclick: () => { if (undoAdvance(t)) { ui.msg = "Stepped back."; ui.stageIdx = null; commit(); } else { ui.msg = "Nothing to step back."; render(); } } }, "Step back"));
   head.append(controls);
+  if (mine) head.append(h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: () => openQuickImport(t, mine, next => {
+    const i = state.tournaments.indexOf(t);
+    if (i < 0) return false;
+    state.tournaments[i] = next;
+    if (!save()) { state.tournaments[i] = t; return false; }
+    ui.msg = "Results imported."; ui.stageIdx = null; commit();
+    return true;
+  }) }, "Quick Import Results")));
   head.append(h("label", { class: "check" }, h("input", { type: "checkbox", checked: ui.includeMine, onchange: e => (ui.includeMine = e.target.checked) }),
     mine ? "Also simulate " + teamName(t, mine) + "'s matches" : "Also simulate my team's matches"));
   head.append(h("label", { class: "check" }, h("input", { type: "checkbox", checked: ui.pause, onchange: e => (ui.pause = e.target.checked) }), "Pause when a stage ends, so I can change who goes through"));

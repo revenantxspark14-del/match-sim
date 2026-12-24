@@ -140,3 +140,14 @@ ol.flow li .chip{margin-left:8px}
 .fxr{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto}
 .tie select.mv{width:auto;max-width:14rem}
 .tbrow{display:flex;gap:6px;align-items:center}
+
+dialog.qi{width:min(560px,94vw);max-height:90dvh;overflow:auto;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:14px}
+dialog.qi::backdrop{background:#0008}
+.qi textarea{width:100%;box-sizing:border-box}
+.qi-list{display:grid;gap:6px;margin:8px 0}
+.qi-row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 8px;padding:6px 10px;border-radius:8px;border-left:5px solid;overflow-wrap:anywhere}
+.qi-row small,.qi-row label{flex-basis:100%}
+.qi-row.valid{border-color:#1a9e5c;background:var(--ok-bg)}
+.qi-row.invalid{border-color:var(--bad);background:var(--bad-bg)}
+.qi-row.done,.qi-row.duplicate{border-color:#d9b500;background:#d9b50026}
+.qi-row.mismatch{border-color:#e8710a;background:#e8710a26}
